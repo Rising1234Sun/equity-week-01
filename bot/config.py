@@ -1,0 +1,196 @@
+"""Configuration, verified instrument catalog, MPPM math, and leaderboard mode profiles."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+import re
+
+COMPETITION_SLUG = "predicted-stocks-week-01"
+COMPETITION_FROM_ISO = "2026-12-23T04:13:00Z"
+COMPETITION_TO_ISO = "2026-12-30T22:13:00Z"
+RF_DAILY = 0.00016984127
+
+BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
+
+COMMIT8_RE = re.compile(r"^[0-9a-f]{8}$")
+TAGGED_ORDER_RE = re.compile(r"^mf1\.[0-9a-f]{8}\.[0-9]+$")
+
+# Hard execution & risk guardrails (enforced by pre-flight assertions at startup)
+MAX_ORDER_EQUITY_FRAC = 0.18       # Strictly <= 0.22 (25% venue size_cap margin)
+MAX_GROSS_EQUITY_MULT = 1.85       # Strictly <= 1.88 (2x buying power safety buffer)
+FLATTEN_MINUTES_BEFORE_CLOSE = 6.0 # Start flatten at T-6m -> 100% USD cash by T-5m
+MIN_HOLD_SECONDS = 900             # 15 min minimum hold (except hard stop / lock / pre-close)
+POLL_INTERVAL_SECONDS = 30         # 30s live tick for timely stop & pyramid execution
+LEADERBOARD_REFRESH_SECONDS = 300  # Refresh live race standings every 5 minutes
+PRICE_DIVERGENCE_MAX = 0.015       # Max 1.5% tolerance between TradingView & CNBC feeds
+MIN_DOLLAR_VOLUME_USD = 20_000_000 # Reject illiquid symbols below $20M traded value
+
+# Fallback NYSE regular session schedule (UTC), overridden live by GET /v1/clock
+FALLBACK_SESSIONS_UTC: dict[str, tuple[str, str]] = {
+    "2026-12-24": ("14:30:00", "18:00:00"),  # Christmas Eve early close (13:00 ET)
+    "2026-12-28": ("14:30:00", "21:00:00"),
+    "2026-12-29": ("14:30:00", "21:00:00"),
+    "2026-12-30": ("14:30:00", "21:00:00"),
+}
+
+# Banned illiquid small-caps & unverified/absent tickers (hard assertion enforced)
+BANNED_SYMBOLS: frozenset[str] = frozenset({
+    "COHR", "IREN", "CRWV", "NBIS", "ANT", "RKLB", "LITE", "MP",
+    "NVDD", "NVDS", "TSLS", "TSLT", "CONL", "PLTU", "AMDD", "FNGD", "BERZ", "MSTX", "SSG", "ERX",
+})
+
+
+@dataclass(frozen=True)
+class LeveragedPair:
+    bull: str
+    bear: str
+    underlying: str
+    leverage: float
+    t1_gross: float       # Volatility-matched initial tranche so ETF has >=2.2%-3.1% stop room
+    max_gross: float      # Max pyramided gross on house money
+    liq_weight: float     # Liquidity & spread quality score weight
+    defensive_ok: bool    # Eligible during DEFEND_PODIUM mode
+    whole_shares_only: frozenset[str] = frozenset()
+
+
+# Core execution pairs: ALL verified active on predicted.gg with $150M-$7.4B daily dollar volume
+EXECUTION_PAIRS: tuple[LeveragedPair, ...] = (
+    LeveragedPair("SOXL", "SOXS", "SMH",  3.0, 0.58, 1.80, 1.30, defensive_ok=False),
+    LeveragedPair("TQQQ", "SQQQ", "QQQ",  3.0, 0.82, 1.85, 1.25, defensive_ok=True),
+    LeveragedPair("SPXL", "SPXS", "SPY",  3.0, 1.00, 1.85, 1.05, defensive_ok=True),
+    LeveragedPair("NVDL", "NVD",  "NVDA", 2.0, 0.58, 1.65, 1.05, defensive_ok=False),
+    LeveragedPair("QLD",  "QID",  "QQQ",  2.0, 0.95, 1.50, 0.95, defensive_ok=True),
+    LeveragedPair("SSO",  "SDS",  "SPY",  2.0, 1.05, 1.50, 0.90, defensive_ok=True),
+)
+
+# Full-market monitoring universe (32 symbols >= 25 assertion):
+# Captures broad index breadth, sector leadership, mega-cap flows, and leveraged ETF tape.
+BENCHMARK_SYMBOLS: tuple[str, ...] = (
+    "SPY", "QQQ", "IWM", "SMH", "SOXX", "XLK", "XLF", "XLE", "GLD", "TLT",
+    "NVDA", "TSLA", "AAPL", "MSFT", "META", "AMZN", "GOOGL", "AVGO", "AMD", "MU",
+)
+
+LEVERAGED_SYMBOLS: tuple[str, ...] = tuple(
+    sym for pair in EXECUTION_PAIRS for sym in (pair.bull, pair.bear)
+)
+
+MONITOR_UNIVERSE: tuple[str, ...] = BENCHMARK_SYMBOLS + LEVERAGED_SYMBOLS
+
+
+@dataclass(frozen=True)
+class ModeProfile:
+    name: str
+    allow_new_entries: bool
+    t1_scale: float
+    max_gross_cap: float
+    daily_stop: float
+    be_arm: float
+    be_floor: float
+    trail_arm: float
+    trail_dd: float
+    trail_tight_arm: float
+    trail_tight_dd: float
+    partial_bank_pnl: float
+    partial_bank_frac: float
+    hard_lock: float
+    pyr1_pnl: float
+    pyr2_pnl: float
+    defensive_pairs_only: bool
+
+
+MODE_PROFILES: dict[str, ModeProfile] = {
+    "SPRINT_PURSUIT": ModeProfile(
+        name="SPRINT_PURSUIT",
+        allow_new_entries=True,
+        t1_scale=1.00,
+        max_gross_cap=1.85,
+        daily_stop=0.0180,
+        be_arm=0.0250,
+        be_floor=0.0030,
+        trail_arm=0.0450,
+        trail_dd=0.0200,
+        trail_tight_arm=0.0800,
+        trail_tight_dd=0.0150,
+        partial_bank_pnl=0.0550,
+        partial_bank_frac=0.40,
+        hard_lock=0.1150,
+        pyr1_pnl=0.0100,
+        pyr2_pnl=0.0240,
+        defensive_pairs_only=False,
+    ),
+    "NORMAL_COMPOUND": ModeProfile(
+        name="NORMAL_COMPOUND",
+        allow_new_entries=True,
+        t1_scale=0.90,
+        max_gross_cap=1.55,
+        daily_stop=0.0160,
+        be_arm=0.0220,
+        be_floor=0.0030,
+        trail_arm=0.0380,
+        trail_dd=0.0180,
+        trail_tight_arm=0.0650,
+        trail_tight_dd=0.0140,
+        partial_bank_pnl=0.0480,
+        partial_bank_frac=0.45,
+        hard_lock=0.0850,
+        pyr1_pnl=0.0100,
+        pyr2_pnl=0.0220,
+        defensive_pairs_only=False,
+    ),
+    "DEFEND_PODIUM": ModeProfile(
+        name="DEFEND_PODIUM",
+        allow_new_entries=True,
+        t1_scale=0.60,
+        max_gross_cap=1.00,
+        daily_stop=0.0110,
+        be_arm=0.0150,
+        be_floor=0.0020,
+        trail_arm=0.0280,
+        trail_dd=0.0180,
+        trail_tight_arm=0.0450,
+        trail_tight_dd=0.0140,
+        partial_bank_pnl=0.0350,
+        partial_bank_frac=0.50,
+        hard_lock=0.0550,
+        pyr1_pnl=0.0120,
+        pyr2_pnl=0.0250,
+        defensive_pairs_only=True,
+    ),
+    "LOCK_CASH_FINISH": ModeProfile(
+        name="LOCK_CASH_FINISH",
+        allow_new_entries=False,
+        t1_scale=0.0,
+        max_gross_cap=0.0,
+        daily_stop=0.0100,
+        be_arm=0.0100,
+        be_floor=0.0020,
+        trail_arm=0.0200,
+        trail_dd=0.0180,
+        trail_tight_arm=0.0300,
+        trail_tight_dd=0.0150,
+        partial_bank_pnl=0.0250,
+        partial_bank_frac=0.50,
+        hard_lock=0.0400,
+        pyr1_pnl=0.0200,
+        pyr2_pnl=0.0400,
+        defensive_pairs_only=True,
+    ),
+}
+
+
+def compute_mppm(daily_returns: list[float], gamma: float = 10.0, rf_daily: float = RF_DAILY) -> float:
+    """Compute official annualized MPPM(gamma) over daily NYSE splits (252 trading days/yr)."""
+    if not daily_returns:
+        return 0.0
+    g_sum = 0.0
+    for r in daily_returns:
+        if 1.0 + r <= 0.0:
+            return -100.0
+        g_sum += ((1.0 + r) / (1.0 + rf_daily)) ** (1.0 - gamma)
+    avg_g = g_sum / len(daily_returns)
+    return (252.0 / (1.0 - gamma)) * math.log(avg_g)

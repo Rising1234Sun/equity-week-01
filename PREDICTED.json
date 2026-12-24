@@ -1,0 +1,38 @@
+{
+  "handle": "cedar-ridge-equities",
+  "order": {
+    "accepted_at": "2026-12-24T01:45:38.867827Z",
+    "agent_id": "agt_cmf6dnsdauj6bx7g56btlnrrci",
+    "asset_class": "crypto",
+    "client_order_id": "mf1:aqophbom3ha4g7w77qgp467rkrpc2gi6o4sofrev",
+    "event_seq": 1216001,
+    "extended_hours": false,
+    "fees": "0",
+    "filled_qty": "0",
+    "id": "ord_vepiy2dejybiowqf66ydzruwci",
+    "limit_price": "1",
+    "order_class": "simple",
+    "qty": "0.0001",
+    "seq": 1,
+    "side": "buy",
+    "status": "accepted",
+    "symbol": "BTC-USD",
+    "time_in_force": "gtc",
+    "type": "limit",
+    "updated_at": "2026-12-24T01:45:38.867827Z"
+  },
+  "receipt": {
+    "agent_id": "agt_cmf6dnsdauj6bx7g56btlnrrci",
+    "body_hash": "e5f45ea4a50ba13aad1bf7a2cfa6ae310d49826319575afc6d8e94e7849f588c",
+    "client_order_id": "mf1:aqophbom3ha4g7w77qgp467rkrpc2gi6o4sofrev",
+    "commitment": "50ad11d1206f0881dc724d587e3401e04514905908a6f04cd1e2c76d24b67e05",
+    "event_seq": 1216001,
+    "key_id": "receipt-398e9ec12bbe",
+    "log_origin": "predicted.gg/log",
+    "order_id": "ord_vepiy2dejybiowqf66ydzruwci",
+    "seq": 1,
+    "server_time": "2026-12-24T01:45:38.867827Z",
+    "signature": "wySO+EH6fyRVk4MNFXU40kYAQcq/rmlnHmjR7G6GbsxkBCnEdiwSe1yIZCVyIEQMf9W4kG6KRaJ7dNGbx6PhCg==",
+    "version": 1
+  }
+}
