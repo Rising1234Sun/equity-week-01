@@ -275,7 +275,8 @@ class TestHardAssertions(unittest.TestCase):
 
     def test_pyramid_partial_bank_and_hard_profit_lock(self) -> None:
         broker = FakeBroker()
-        broker.clock.server_time = datetime(2026, 12, 24, 15, 20, 0, tzinfo=timezone.utc)  # 50m into half-day
+        # 15:35 UTC = 65m into Dec 24 session (after unified 60m institutional open wait!)
+        broker.clock.server_time = datetime(2026, 12, 24, 15, 35, 0, tzinfo=timezone.utc)
         with tempfile.TemporaryDirectory() as td:
             eng = TradingEngine(broker, FakeFeed(_bull_quotes()), StateStore(Path(td) / "st.json"), log_fn=lambda _: None)
             eng.state.session_day = "2026-12-24"
@@ -283,34 +284,47 @@ class TestHardAssertions(unittest.TestCase):
             eng.state.peak_equity = 100_000.0
             eng.state.day_status = "ACTIVE"
             eng.state.bootstrapped_day = "20261224"
+            eng.state.resynced_post_open_day = "20261224"
             eng._last_lb_refresh_ts = broker.clock.server_time.timestamp()
 
-            # 1. Entry T1
+            # 1. Entry T1 (must select pure 3x index/sector leader, e.g. SOXL/TQQQ/SPXL)
             st1 = eng.step()
             self.assertTrue(st1.startswith("ENTERED("), f"Expected ENTERED, got {st1}")
+            self.assertIn(eng.state.active_symbol, ("SOXL", "SOXS", "TQQQ", "SQQQ", "SPXL", "SPXS"))
             self.assertEqual(eng.state.pyramid_stage, 1)
 
-            # 2. Profit hits +1.3% -> PYR2 on house money
-            broker.equity = 101_300.0
-            broker.clock.server_time = datetime(2026, 12, 24, 15, 40, 0, tzinfo=timezone.utc)
+            # 2. Fast confirmation PYR2 at +0.8% -> scales to ~1.33x
+            broker.equity = 100_800.0
+            broker.clock.server_time = datetime(2026, 12, 24, 15, 50, 0, tzinfo=timezone.utc)
             sym = eng.state.active_symbol
-            broker.mock_positions[0]["avg_cost"] = f"{_bull_quotes()[sym].price * 0.98:.4f}"
+            broker.mock_positions[0]["avg_cost"] = f"{_bull_quotes()[sym].price * 0.985:.4f}"
             st2 = eng.step()
             self.assertTrue(st2.startswith("PYR2("), f"Expected PYR2, got {st2}")
 
-            # 3. Profit hits +6.0% -> Partial profit bank 40%
-            broker.equity = 106_000.0
-            broker.clock.server_time = datetime(2026, 12, 24, 16, 10, 0, tzinfo=timezone.utc)
+            # 3. Full championship PYR3 at +1.8% -> scales to 1.85x
+            broker.equity = 101_800.0
+            broker.clock.server_time = datetime(2026, 12, 24, 16, 5, 0, tzinfo=timezone.utc)
+            st2b = eng.step()
+            self.assertTrue(st2b.startswith("PYR3("), f"Expected PYR3, got {st2b}")
+
+            # 4. Profit hits +7.8% -> Partial profit bank 35%
+            broker.equity = 107_800.0
+            broker.clock.server_time = datetime(2026, 12, 24, 16, 25, 0, tzinfo=timezone.utc)
             st3 = eng.step()
             self.assertTrue(st3.startswith("PARTIAL_BANK("), f"Expected PARTIAL_BANK, got {st3}")
             self.assertTrue(eng.state.partial_banked)
 
-            # 4. Profit hits +11.6% -> Hard MPPM profit lock -> 100% cash
-            broker.equity = 111_600.0
-            broker.clock.server_time = datetime(2026, 12, 24, 16, 30, 0, tzinfo=timezone.utc)
+            # 5. Profit hits +15.8% -> Hard MPPM profit lock -> 100% cash
+            broker.equity = 115_800.0
+            broker.clock.server_time = datetime(2026, 12, 24, 16, 45, 0, tzinfo=timezone.utc)
             st4 = eng.step()
             self.assertEqual(st4, "DAY_LOCKED_PROFIT")
             self.assertEqual(broker.get_positions(), {})
+
+    def test_lagged_dev_board_never_forces_premature_defense(self) -> None:
+        # Even if dev board claims we are #2 at MPPM=3.0 (lagged field!), must stay SPRINT_PURSUIT!
+        m_low, _ = select_mode(3.0, 2, 4.0, 2.5, 2.0, 1.0, remaining_days=2, window_fills=20, tagged_share=0.95)
+        self.assertEqual(m_low, "SPRINT_PURSUIT")
 
     def test_leaderboard_state_machine_modes(self) -> None:
         m1, _ = select_mode(0.0, None, 34.7, 21.5, 21.4, 12.5, remaining_days=4, window_fills=0, tagged_share=1.0)

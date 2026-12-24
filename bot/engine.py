@@ -222,6 +222,9 @@ class TradingEngine:
         for pair in EXECUTION_PAIRS:
             if self.mode.defensive_pairs_only and not pair.defensive_ok:
                 continue
+            # In aggressive modes, prefer pure 3x index/sector kings over 2x defensive gear
+            if (not self.mode.defensive_pairs_only) and pair.leverage < 3.0:
+                continue
             uq = quotes.get(pair.underlying)
             if not uq or uq.price <= 0 or uq.vwap <= 0 or uq.divergent:
                 continue
@@ -246,9 +249,9 @@ class TradingEngine:
                 if side_dir == -1 and not (uq.price < uq.vwap and uq.ema6_5m < uq.ema14_5m and uq.ret_30m < -0.0015):
                     continue
 
-                # ETF trend & anti-chasing filter (above VWAP by 0.15%-3.5%, EMA6 > EMA14, 30m ret > 0.4%)
+                # ETF trend & anti-chasing filter (above VWAP by 0.15%-4.0%, EMA6 > EMA14, 30m ret > 0.4%)
                 vwap_ext = eq.price / eq.vwap - 1.0
-                if vwap_ext < 0.0015 or vwap_ext > 0.035:
+                if vwap_ext < 0.0015 or vwap_ext > 0.040:
                     continue
                 if eq.ema6_5m <= eq.ema14_5m:
                     continue
@@ -258,7 +261,7 @@ class TradingEngine:
                 if eq.ret_5m < -0.006 or eq.rsi_5m > 86.0:
                     continue
 
-                score = (abs(uq.ret_30m) * 100.0 + eq.ret_30m * 25.0) * pair.liq_weight
+                score = (abs(uq.ret_30m) * 100.0 + eq.ret_30m * 28.0) * pair.liq_weight
                 if aligned_b == 3:
                     score *= 1.15
                 reason = (
@@ -446,9 +449,9 @@ class TradingEngine:
                     elif self.state.pyramid_stage < 2 and day_ret >= self.mode.pyr1_pnl:
                         target_stage = 2
 
-                    if target_stage > 0 and q.price > pos.avg_cost * 1.003 and q.price > q.vwap and q.ema6_5m >= q.ema14_5m:
+                    if target_stage > 0 and q.price > pos.avg_cost * 1.002 and q.price > q.vwap and q.ema6_5m >= q.ema14_5m:
                         max_g = min(pair.max_gross, self.mode.max_gross_cap, MAX_GROSS_EQUITY_MULT)
-                        stage_frac = 0.68 if target_stage == 2 else 1.00
+                        stage_frac = 0.72 if target_stage == 2 else 1.00
                         desired_notional = acct.equity * max_g * stage_frac
                         cur_notional = abs(pos.market_value)
                         # Respect venue buying power cushion
@@ -485,8 +488,9 @@ class TradingEngine:
         if self.state.entries_today >= 1:
             return f"DONE_TODAY(ret={day_ret*100:+.2f}%, T-{mins_to_close:.0f}m)"
 
-        # Wait past opening flush: 60 min (10:30 ET) on full days, 35 min (10:05 ET) on half-day
-        min_open_wait = 35.0 if is_half_day else 60.0
+        # Unified 60-min post-open institutional wait (10:30 ET) on BOTH full days & half-days:
+        # Strictly avoids 09:30-10:15 ET stop-runs & 10:00 ET macro release whipsaws.
+        min_open_wait = 60.0
         if mins_since_open < min_open_wait:
             return f"OBSERVE_OPEN({mins_since_open:.0f}/{min_open_wait:.0f}m, quotes={len(quotes)})"
 

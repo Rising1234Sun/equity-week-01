@@ -72,26 +72,30 @@ def select_mode(
     window_fills: int,
     tagged_share: float,
 ) -> tuple[str, str]:
-    """Game-theoretic state machine driven by MPPM(gamma=10) gap and remaining sessions."""
+    """Game-theoretic state machine guarded against lagged dev leaderboards.
+
+    Never lets a stale dev leaderboard trick us into premature defense or low-upside lock:
+    requires absolute championship MPPM floors alongside live rank before stepping down.
+    """
     compliant = window_fills >= 10 and tagged_share >= 0.85
 
-    # Final trading day & safely holding a top-3 podium spot with clear cushion over #4
+    # Final trading day & holding a genuinely dominant top-3 podium spot above stealth-field floor
     if remaining_days <= 1 and compliant and our_rank is not None and our_rank <= 3:
         cushion = our_mppm - top4_mppm
-        if our_mppm > 0.0 and cushion >= max(1.5, abs(top4_mppm) * 0.18):
-            return ("LOCK_CASH_FINISH", f"Day5 podium lock (rank=#{our_rank}, cushion={cushion:+.2f})")
+        if our_mppm >= 13.0 and cushion >= max(2.0, abs(top4_mppm) * 0.20):
+            return ("LOCK_CASH_FINISH", f"Day5 podium lock (rank=#{our_rank}, mppm={our_mppm:.2f}, cushion={cushion:+.2f})")
 
-    # Holding Top 3 on Day 4-5 -> protect gamma=10 against single-day reversal
-    if our_rank is not None and our_rank <= 3 and our_mppm > 0.0:
+    # Holding Top 3 on Day 4-5 with strong absolute MPPM -> protect gamma=10 against single-day reversal
+    if our_rank is not None and our_rank <= 3 and our_mppm >= 10.0:
         if remaining_days <= 2:
             return ("DEFEND_PODIUM", f"Protect podium (rank=#{our_rank}, mppm={our_mppm:.2f}, rem={remaining_days}d)")
         return ("NORMAL_COMPOUND", f"Top-3 mid-race compound (rank=#{our_rank}, mppm={our_mppm:.2f})")
 
-    # Inside Top 10 and within striking distance of Top 3 -> steady high-quality compounding
-    if our_rank is not None and our_rank <= 10 and our_mppm >= max(2.0, top3_mppm * 0.72):
+    # Inside Top 10 with solid positive MPPM & close to Top 3 -> disciplined high-beta compounding
+    if our_rank is not None and our_rank <= 10 and our_mppm >= max(7.5, top3_mppm * 0.78):
         return ("NORMAL_COMPOUND", f"Close to podium (rank=#{our_rank}, gap_to_#3={top3_mppm - our_mppm:+.2f})")
 
-    # Trailing podium -> SPRINT_PURSUIT (full volatility-matched pyramid ladder, capped by -1.8% stop)
+    # Default / pursuing podium -> full volatility-matched 3x pyramid ladder (capped by -1.85% stop)
     gap = top3_mppm - our_mppm
     return (
         "SPRINT_PURSUIT",
