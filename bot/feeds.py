@@ -98,12 +98,12 @@ class IntradayBarStore:
         self.bars.clear()
         self._last_total_vol.clear()
 
-    def bootstrap_symbol_cnbc(self, symbol: str, day_yyyymmdd: str) -> int:
-        """Load today's regular-session 5m bars from CNBC 5D chart on startup/restart."""
+    def bootstrap_symbol_cnbc(self, symbol: str, day_yyyymmdd: str, only_if_richer: bool = False) -> int:
+        """Load today's regular-session 5m bars from CNBC 5D chart without losing live bars."""
         try:
             doc = _http_json(CNBC_5D_CHART_URL.format(symbol=quote(symbol, safe="")), timeout=12)
         except Exception:
-            return 0
+            return len(self.bars.get(symbol, []))
         raw_bars = doc.get("barData", {}).get("priceBars", []) if isinstance(doc, dict) else []
         loaded: list[Bar5m] = []
         for b in raw_bars:
@@ -125,14 +125,21 @@ class IntradayBarStore:
             loaded.append(Bar5m(bucket=bucket, open=o, high=h, low=l, close=c, volume=v))
         if loaded:
             loaded.sort(key=lambda x: x.bucket)
-            # Deduplicate buckets
             dedup: list[Bar5m] = []
             for bar in loaded:
                 if dedup and dedup[-1].bucket == bar.bucket:
                     dedup[-1] = bar
                 else:
                     dedup.append(bar)
-            self.bars[symbol] = dedup
+            existing = self.bars.get(symbol, [])
+            if only_if_richer and existing:
+                # Safe merge by bucket: preserve live tail bars if remote chart lags
+                merged_map = {x.bucket: x for x in existing}
+                for x in dedup:
+                    merged_map[x.bucket] = x
+                self.bars[symbol] = [merged_map[k] for k in sorted(merged_map.keys())]
+            else:
+                self.bars[symbol] = dedup
         return len(self.bars.get(symbol, []))
 
     def update_live(self, symbol: str, price: float, total_vol: float, now_ts: float) -> None:
@@ -261,11 +268,12 @@ class DualMarketFeed:
         self.symbols = symbols
         self.bar_store = IntradayBarStore()
 
-    def bootstrap_day(self, day_yyyymmdd: str, core_symbols: list[str]) -> int:
-        self.bar_store.reset_for_day(day_yyyymmdd)
+    def bootstrap_day(self, day_yyyymmdd: str, core_symbols: list[str], reset: bool = True) -> int:
+        if reset:
+            self.bar_store.reset_for_day(day_yyyymmdd)
         total = 0
         for sym in core_symbols:
-            total += self.bar_store.bootstrap_symbol_cnbc(sym, day_yyyymmdd)
+            total += self.bar_store.bootstrap_symbol_cnbc(sym, day_yyyymmdd, only_if_richer=(not reset))
         return total
 
     def fetch_snapshot(self, now_utc: datetime | None = None) -> dict[str, SymbolQuote]:

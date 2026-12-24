@@ -340,13 +340,31 @@ class TradingEngine:
         quotes = self.feed.fetch_snapshot(now_utc)
         price_hints = {s: q.price for s, q in quotes.items()}
 
+        # Compute zero-lag live mark-to-market equity cross-check (protects against 60s venue mark lag)
+        live_mtm_eq = acct.equity
+        if positions:
+            delta_mtm = 0.0
+            for sym, pos in positions.items():
+                q = quotes.get(sym)
+                if q and (not q.divergent) and q.price > 0 and pos.mark_price > 0:
+                    if abs(q.price - pos.mark_price) / pos.mark_price <= 0.04:
+                        delta_mtm += pos.qty * (q.price - pos.mark_price)
+            candidate_eq = acct.equity + delta_mtm
+            if candidate_eq > 0 and abs(candidate_eq - acct.equity) / max(acct.equity, 1.0) <= 0.04:
+                live_mtm_eq = candidate_eq
+
+        risk_eq = min(acct.equity, live_mtm_eq)   # Conservative for stop-loss & drawdown checks
+        gain_eq = max(acct.equity, live_mtm_eq)   # Responsive for profit peak & barrier checks
+
         # Update intraday equity peak
-        if acct.equity > self.state.peak_equity:
-            self.state.peak_equity = acct.equity
+        if gain_eq > self.state.peak_equity:
+            self.state.peak_equity = gain_eq
             self.state_store.save(self.state)
 
         day_open_eq = self.state.day_open_equity or acct.equity
         day_ret = acct.equity / day_open_eq - 1.0
+        risk_day_ret = risk_eq / day_open_eq - 1.0
+        gain_day_ret = gain_eq / day_open_eq - 1.0
         peak_ret = self.state.peak_equity / day_open_eq - 1.0
 
         # ------------------------------------------------------------------
@@ -371,63 +389,63 @@ class TradingEngine:
         # PRIORITY 2: Active position risk management (Hard Stop / Barrier / Trail / Pyramid)
         # ------------------------------------------------------------------
         if positions:
-            # 2a. Hard daily drawdown circuit breaker (MPPM gamma=10 shield)
-            if day_ret <= -self.mode.daily_stop:
+            # 2a. Hard daily drawdown circuit breaker (MPPM gamma=10 shield; zero-lag MTM protected)
+            if risk_day_ret <= -self.mode.daily_stop:
                 ok = self.broker.flatten_all_positions(price_hints)
                 self.state.day_status = "DAY_HALTED_STOP"
                 self.state.active_symbol = ""
                 self.state.pyramid_stage = 0
-                self.state.last_reason = f"daily_hard_stop({day_ret*100:+.2f}%)"
+                self.state.last_reason = f"daily_hard_stop({risk_day_ret*100:+.2f}%)"
                 self.state_store.save(self.state)
-                self.log(f"[STOP] Daily hard stop triggered at {day_ret*100:+.2f}% (limit=-{self.mode.daily_stop*100:.2f}%) flat_ok={ok}")
+                self.log(f"[STOP] Daily hard stop triggered at {risk_day_ret*100:+.2f}% (acct={day_ret*100:+.2f}%, limit=-{self.mode.daily_stop*100:.2f}%) flat_ok={ok}")
                 return "DAY_HALTED_STOP"
 
             # 2b. Breakeven shield once peak profit cleared be_arm
-            if peak_ret >= self.mode.be_arm and day_ret <= self.mode.be_floor:
+            if peak_ret >= self.mode.be_arm and risk_day_ret <= self.mode.be_floor:
                 ok = self.broker.flatten_all_positions(price_hints)
                 self.state.day_status = "DAY_LOCKED_PROFIT"
                 self.state.active_symbol = ""
                 self.state.pyramid_stage = 0
-                self.state.last_reason = f"breakeven_shield(pk={peak_ret*100:+.2f}%,ret={day_ret*100:+.2f}%)"
+                self.state.last_reason = f"breakeven_shield(pk={peak_ret*100:+.2f}%,ret={risk_day_ret*100:+.2f}%)"
                 self.state_store.save(self.state)
-                self.log(f"[LOCK] Breakeven shield triggered (pk={peak_ret*100:+.2f}% -> {day_ret*100:+.2f}%) flat_ok={ok}")
+                self.log(f"[LOCK] Breakeven shield triggered (pk={peak_ret*100:+.2f}% -> {risk_day_ret*100:+.2f}%) flat_ok={ok}")
                 return "DAY_LOCKED_PROFIT"
 
             # 2c. Hard optimal-stopping profit barrier lock
-            if day_ret >= self.mode.hard_lock:
+            if gain_day_ret >= self.mode.hard_lock:
                 ok = self.broker.flatten_all_positions(price_hints)
                 self.state.day_status = "DAY_LOCKED_PROFIT"
                 self.state.active_symbol = ""
                 self.state.pyramid_stage = 0
-                self.state.last_reason = f"hard_profit_lock({day_ret*100:+.2f}%)"
+                self.state.last_reason = f"hard_profit_lock({gain_day_ret*100:+.2f}%)"
                 self.state_store.save(self.state)
-                self.log(f"[LOCK] Hard MPPM profit barrier hit at {day_ret*100:+.2f}%! Locked in cash. flat_ok={ok}")
+                self.log(f"[LOCK] Hard MPPM profit barrier hit at {gain_day_ret*100:+.2f}%! Locked in cash. flat_ok={ok}")
                 return "DAY_LOCKED_PROFIT"
 
-            # 2d. Partial profit bank (lock 40%-50% into USD cash, keep runner)
-            if (not self.state.partial_banked) and day_ret >= self.mode.partial_bank_pnl:
+            # 2d. Partial profit bank (lock 35%-50% into USD cash, keep runner)
+            if (not self.state.partial_banked) and gain_day_ret >= self.mode.partial_bank_pnl:
                 for sym, pos in positions.items():
                     trim_qty = pos.qty * self.mode.partial_bank_frac
                     ref_px = price_hints.get(sym) or pos.mark_price or pos.avg_cost
                     self.broker.submit_chunked_sell(sym, trim_qty, acct.equity, ref_px)
                 self.state.partial_banked = True
-                self.state.last_reason = f"partial_bank({day_ret*100:+.2f}%)"
+                self.state.last_reason = f"partial_bank({gain_day_ret*100:+.2f}%)"
                 self.state_store.save(self.state)
-                self.log(f"[BANK] Trimmed {self.mode.partial_bank_frac*100:.0f}% at {day_ret*100:+.2f}% to lock daily split gain")
-                return f"PARTIAL_BANK(ret={day_ret*100:+.2f}%)"
+                self.log(f"[BANK] Trimmed {self.mode.partial_bank_frac*100:.0f}% at {gain_day_ret*100:+.2f}% to lock daily split gain")
+                return f"PARTIAL_BANK(ret={gain_day_ret*100:+.2f}%)"
 
             # 2e. Volatility-aware trailing profit lock (never micro-trail!)
             hold_secs = max(0.0, now_ts - (self.state.entry_ts or now_ts))
             if peak_ret >= self.mode.trail_arm and hold_secs >= MIN_HOLD_SECONDS:
                 active_dd = self.mode.trail_tight_dd if peak_ret >= self.mode.trail_tight_arm else self.mode.trail_dd
-                if acct.equity <= self.state.peak_equity * (1.0 - active_dd):
+                if risk_eq <= self.state.peak_equity * (1.0 - active_dd):
                     ok = self.broker.flatten_all_positions(price_hints)
                     self.state.day_status = "DAY_LOCKED_PROFIT"
                     self.state.active_symbol = ""
                     self.state.pyramid_stage = 0
-                    self.state.last_reason = f"trail_lock(pk={peak_ret*100:+.2f}%,ret={day_ret*100:+.2f}%)"
+                    self.state.last_reason = f"trail_lock(pk={peak_ret*100:+.2f}%,ret={risk_day_ret*100:+.2f}%)"
                     self.state_store.save(self.state)
-                    self.log(f"[LOCK] Trailing profit lock (pk={peak_ret*100:+.2f}% -> {day_ret*100:+.2f}%, dd={active_dd*100:.2f}%) flat_ok={ok}")
+                    self.log(f"[LOCK] Trailing profit lock (pk={peak_ret*100:+.2f}% -> {risk_day_ret*100:+.2f}%, dd={active_dd*100:.2f}%) flat_ok={ok}")
                     return "DAY_LOCKED_PROFIT"
 
             # 2f. House-money pyramiding (PYR2 at +1.0%, PYR3 at +2.4% — only when healthy above avg_cost & VWAP)
@@ -494,14 +512,14 @@ class TradingEngine:
         if mins_since_open < min_open_wait:
             return f"OBSERVE_OPEN({mins_since_open:.0f}/{min_open_wait:.0f}m, quotes={len(quotes)})"
 
-        # Refresh exact exchange 5m bars from CNBC once right when entry window opens
+        # Safely merge exact exchange 5m bars from CNBC once right when entry window opens (never wipes live bars!)
         day_compact = day_str.replace("-", "")
         if self.state.resynced_post_open_day != day_compact:
-            core_syms = ["SPY", "QQQ", "SMH", "NVDA", "SOXL", "SOXS", "TQQQ", "SQQQ", "SPXL", "SPXS", "NVDL", "NVD", "QLD", "QID", "SSO", "SDS"]
-            loaded = self.feed.bootstrap_day(day_compact, core_syms)
+            core_syms = ["SPY", "QQQ", "SMH", "SOXL", "SOXS", "TQQQ", "SQQQ", "SPXL", "SPXS", "QLD", "QID", "SSO", "SDS"]
+            loaded = self.feed.bootstrap_day(day_compact, core_syms, reset=False)
             self.state.resynced_post_open_day = day_compact
             self.state_store.save(self.state)
-            self.log(f"[FEED] Post-open 5m bar resync: {loaded} bars for {day_compact}")
+            self.log(f"[FEED] Post-open 5m bar safe-merge: {loaded} bars for {day_compact}")
             quotes = self.feed.fetch_snapshot(now_utc)
 
         if mins_to_close < 50.0:

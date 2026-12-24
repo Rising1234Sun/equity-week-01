@@ -142,7 +142,7 @@ class FakeFeed(DualMarketFeed):
         super().__init__(MONITOR_UNIVERSE)
         self._quotes = quotes
 
-    def bootstrap_day(self, day_yyyymmdd: str, core_symbols: list[str]) -> int:
+    def bootstrap_day(self, day_yyyymmdd: str, core_symbols: list[str], reset: bool = True) -> int:
         return len(core_symbols)
 
     def fetch_snapshot(self, now_utc=None) -> dict[str, SymbolQuote]:
@@ -325,6 +325,30 @@ class TestHardAssertions(unittest.TestCase):
         # Even if dev board claims we are #2 at MPPM=3.0 (lagged field!), must stay SPRINT_PURSUIT!
         m_low, _ = select_mode(3.0, 2, 4.0, 2.5, 2.0, 1.0, remaining_days=2, window_fills=20, tagged_share=0.95)
         self.assertEqual(m_low, "SPRINT_PURSUIT")
+
+    def test_zero_lag_mtm_stop_triggers_even_when_venue_equity_lags(self) -> None:
+        broker = FakeBroker()
+        # Venue mark_price & equity still show 0% (-0%), while live CNBC/TV quote dropped 2.5% -> -2.0% portfolio!
+        broker.mock_positions = [{
+            "symbol": "SOXL", "qty": "2000", "avg_cost": "40.0", "cost_basis": "80000",
+            "mark_price": "40.0", "market_value": "80000", "unrealized_pnl": "0",
+        }]
+        broker.equity = 100_000.0
+        broker.clock.server_time = datetime(2026, 12, 24, 16, 10, 0, tzinfo=timezone.utc)
+        q = _bull_quotes()
+        q["SOXL"].price = 39.0  # -$2,000 live MTM -> -2.0% breaches -1.85% stop immediately!
+        with tempfile.TemporaryDirectory() as td:
+            eng = TradingEngine(broker, FakeFeed(q), StateStore(Path(td) / "st.json"), log_fn=lambda _: None)
+            eng.state.session_day = "2026-12-24"
+            eng.state.day_open_equity = 100_000.0
+            eng.state.peak_equity = 100_000.0
+            eng.state.day_status = "ACTIVE"
+            eng.state.bootstrapped_day = "20261224"
+            eng.state.resynced_post_open_day = "20261224"
+            eng._last_lb_refresh_ts = broker.clock.server_time.timestamp()
+            st = eng.step()
+            self.assertEqual(st, "DAY_HALTED_STOP")
+            self.assertEqual(broker.get_positions(), {})
 
     def test_leaderboard_state_machine_modes(self) -> None:
         m1, _ = select_mode(0.0, None, 34.7, 21.5, 21.4, 12.5, remaining_days=4, window_fills=0, tagged_share=1.0)
