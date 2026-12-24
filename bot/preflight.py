@@ -15,6 +15,7 @@ from bot.config import (
     MIN_HOLD_SECONDS,
     MODE_PROFILES,
     MONITOR_UNIVERSE,
+    WHOLE_SHARE_SYMBOLS,
     compute_mppm,
 )
 
@@ -76,5 +77,13 @@ def run_preflight_assertions() -> list[str]:
     assert abs(cal - 34.708401) < 1e-3, f"MPPM formula mismatch: got {cal}"
     assert compute_mppm([-1.0], gamma=10.0) == -100.0
     checks.append("mppm_gamma10_calibrated")
+
+    # 10. Whole-share-only symbols pre-seeded & Tier-1 high-beta pairs present
+    tier1_pairs = [p for p in EXECUTION_PAIRS if p.tier == 1]
+    assert len(tier1_pairs) >= 4, f"Need >=4 Tier-1 high-beta pairs, got {len(tier1_pairs)}"
+    for p in EXECUTION_PAIRS:
+        for ws in p.whole_shares_only:
+            assert ws in WHOLE_SHARE_SYMBOLS, f"{ws} missing from WHOLE_SHARE_SYMBOLS fallback"
+    checks.append(f"tier1_highbeta={len(tier1_pairs)}_whole_share_guard_ok")
 
     return checks

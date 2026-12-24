@@ -85,7 +85,14 @@ class FakeBroker(PredictedBroker):
                 }],
             }
         if path.startswith("/v1/instruments"):
-            return {"items": [{"symbol": s, "qty_increment": "0.000000001"} for s in MONITOR_UNIVERSE], "has_more": False}
+            from bot.config import WHOLE_SHARE_SYMBOLS
+            return {
+                "items": [
+                    {"symbol": s, "qty_increment": "1" if s in WHOLE_SHARE_SYMBOLS else "0.000000001"}
+                    for s in MONITOR_UNIVERSE
+                ],
+                "has_more": False,
+            }
         if path.startswith("/v1/orders?"):
             cursor = None
             if "cursor=" in path:
@@ -156,6 +163,9 @@ def _bull_quotes() -> dict[str, SymbolQuote]:
         ("QQQ", 685.0, 678.0, 0.011),
         ("SMH", 460.0, 452.0, 0.015),
         ("NVDA", 145.0, 141.0, 0.020),
+        ("MU", 760.0, 748.0, 0.018),
+        ("SNDK", 88.0, 86.5, 0.016),
+        ("AMD", 480.0, 474.0, 0.012),
         ("SOXL", 41.0, 40.2, 0.032),
         ("SOXS", 34.0, 35.5, -0.032),
         ("TQQQ", 55.0, 54.1, 0.025),
@@ -164,6 +174,12 @@ def _bull_quotes() -> dict[str, SymbolQuote]:
         ("SPXS", 26.0, 26.8, -0.018),
         ("NVDL", 12.0, 11.75, 0.035),
         ("NVD", 4.5, 4.75, -0.035),
+        ("MUU", 13.8, 13.5, 0.030),
+        ("MUZ", 6.2, 6.45, -0.030),
+        ("SNXX", 15.2, 14.9, 0.028),
+        ("SNDQ", 25.0, 25.8, -0.028),
+        ("AMDL", 37.5, 36.8, 0.024),
+        ("DAMD", 7.2, 7.45, -0.024),
     ]:
         out[s] = SymbolQuote(
             symbol=s, price=px, open_px=vw, high_px=px * 1.005, low_px=vw * 0.995,
@@ -287,39 +303,70 @@ class TestHardAssertions(unittest.TestCase):
             eng.state.resynced_post_open_day = "20261224"
             eng._last_lb_refresh_ts = broker.clock.server_time.timestamp()
 
-            # 1. Entry T1 (must select pure 3x index/sector leader, e.g. SOXL/TQQQ/SPXL)
+            # 1. Entry T1 (must select Tier-1 high-beta leader, never slow TQQQ!)
             st1 = eng.step()
             self.assertTrue(st1.startswith("ENTERED("), f"Expected ENTERED, got {st1}")
-            self.assertIn(eng.state.active_symbol, ("SOXL", "SOXS", "TQQQ", "SQQQ", "SPXL", "SPXS"))
+            self.assertIn(eng.state.active_symbol, ("SOXL", "SOXS", "NVDL", "NVD", "MUU", "MUZ", "SNXX", "SNDQ", "AMDL", "DAMD"))
             self.assertEqual(eng.state.pyramid_stage, 1)
 
-            # 2. Fast confirmation PYR2 at +0.8% -> scales to ~1.33x
-            broker.equity = 100_800.0
+            # 2. Fast confirmation PYR2 at +0.6% -> scales to ~1.37x
+            broker.equity = 100_650.0
             broker.clock.server_time = datetime(2026, 12, 24, 15, 50, 0, tzinfo=timezone.utc)
             sym = eng.state.active_symbol
             broker.mock_positions[0]["avg_cost"] = f"{_bull_quotes()[sym].price * 0.985:.4f}"
             st2 = eng.step()
             self.assertTrue(st2.startswith("PYR2("), f"Expected PYR2, got {st2}")
 
-            # 3. Full championship PYR3 at +1.8% -> scales to 1.85x
-            broker.equity = 101_800.0
+            # 3. Full championship PYR3 at +1.5% -> scales to 1.85x
+            broker.equity = 101_500.0
             broker.clock.server_time = datetime(2026, 12, 24, 16, 5, 0, tzinfo=timezone.utc)
             st2b = eng.step()
             self.assertTrue(st2b.startswith("PYR3("), f"Expected PYR3, got {st2b}")
 
-            # 4. Profit hits +7.8% -> Partial profit bank 35%
-            broker.equity = 107_800.0
+            # 4. In SPRINT_PURSUIT partial_bank_frac == 0 -> +10% stays full 1.85x runner!
+            broker.equity = 110_000.0
             broker.clock.server_time = datetime(2026, 12, 24, 16, 25, 0, tzinfo=timezone.utc)
             st3 = eng.step()
-            self.assertTrue(st3.startswith("PARTIAL_BANK("), f"Expected PARTIAL_BANK, got {st3}")
-            self.assertTrue(eng.state.partial_banked)
+            self.assertTrue(st3.startswith("HOLD("), f"Expected full runner HOLD at +10%, got {st3}")
 
-            # 5. Profit hits +15.8% -> Hard MPPM profit lock -> 100% cash
-            broker.equity = 115_800.0
+            # 5. Profit hits +22.5% -> Hard MPPM profit lock -> 100% cash
+            broker.equity = 122_500.0
             broker.clock.server_time = datetime(2026, 12, 24, 16, 45, 0, tzinfo=timezone.utc)
             st4 = eng.step()
             self.assertEqual(st4, "DAY_LOCKED_PROFIT")
             self.assertEqual(broker.get_positions(), {})
+
+    def test_whole_share_integer_rounding_and_chunked_sell(self) -> None:
+        broker = FakeBroker()
+        broker.ref_prices["SNDQ"] = 25.0
+        # Even before load_instrument_increments(), SNDQ/MUZ/DAMD must enforce whole shares!
+        buys = broker.submit_chunked_buy("SNDQ", 50_000.0, equity=100_000.0, ref_price=25.0)
+        self.assertGreaterEqual(len(buys), 3)
+        for o in broker.submitted_orders:
+            self.assertNotIn("notional", o, "Whole-share symbol must use integer qty, never notional")
+            self.assertTrue(o["qty"].isdigit() and int(o["qty"]) >= 1)
+        ok = broker.flatten_all_positions({"SNDQ": 25.0})
+        self.assertTrue(ok)
+        self.assertEqual(broker.get_positions(), {})
+        for o in broker.submitted_orders:
+            if o["side"] == "sell":
+                self.assertTrue(o["qty"].isdigit() and int(o["qty"]) >= 1)
+
+    def test_tier1_priority_and_anti_chasing_blocks_weak_underlying(self) -> None:
+        broker = FakeBroker()
+        q = _bull_quotes()
+        # Simulate Dec 24 trap: SMH stalled at +0.17% (below 0.20% anti-chase floor), all Tier-1 semis flat
+        for u in ("SMH", "NVDA", "MU", "SNDK", "AMD"):
+            q[u].ret_30m = 0.0017
+        with tempfile.TemporaryDirectory() as td:
+            eng = TradingEngine(broker, FakeFeed(q), StateStore(Path(td) / "st.json"), log_fn=lambda _: None)
+            # At 10:40 ET (70m post-open): Tier-1 fails anti-chase, Tier-2 TQQQ must NOT steal early slot!
+            pick_early = eng.select_best_entry(q, mins_since_open=70.0, mins_to_close=250.0)
+            self.assertIsNone(pick_early, "Must reject weak semi chase and block early Tier-2 slot stealing")
+            # At 11:50 ET (140m post-open): Tier-2 TQQQ unlocks cleanly as macro fallback!
+            pick_late = eng.select_best_entry(q, mins_since_open=140.0, mins_to_close=180.0)
+            self.assertIsNotNone(pick_late)
+            self.assertIn(pick_late[0], ("TQQQ", "SPXL"))
 
     def test_lagged_dev_board_never_forces_premature_defense(self) -> None:
         # Even if dev board claims we are #2 at MPPM=3.0 (lagged field!), must stay SPRINT_PURSUIT!

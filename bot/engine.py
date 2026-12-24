@@ -194,14 +194,23 @@ class TradingEngine:
 
         day_compact = day_str.replace("-", "")
         if self.state.bootstrapped_day != day_compact:
-            core_syms = ["SPY", "QQQ", "SMH", "NVDA", "SOXL", "SOXS", "TQQQ", "SQQQ", "SPXL", "SPXS", "NVDL", "NVD", "QLD", "QID", "SSO", "SDS"]
+            core_syms = [
+                "SPY", "QQQ", "SMH", "NVDA", "MU", "SNDK", "AMD",
+                "SOXL", "SOXS", "NVDL", "NVD", "MUU", "MUZ", "SNXX", "SNDQ", "AMDL", "DAMD",
+                "TQQQ", "SQQQ", "SPXL", "SPXS", "QLD", "QID", "SSO", "SDS",
+            ]
             loaded = self.feed.bootstrap_day(day_compact, core_syms)
             self.state.bootstrapped_day = day_compact
             self.state_store.save(self.state)
             self.log(f"[FEED] Bootstrapped {loaded} intraday 5m bars for {day_compact}")
 
-    def select_best_entry(self, quotes: dict[str, SymbolQuote]) -> tuple[str, LeveragedPair, float, str] | None:
-        """Evaluate broad market breadth + underlying + leveraged ETF trend conviction."""
+    def select_best_entry(
+        self,
+        quotes: dict[str, SymbolQuote],
+        mins_since_open: float = 60.0,
+        mins_to_close: float = 180.0,
+    ) -> tuple[str, LeveragedPair, float, str] | None:
+        """Evaluate broad market breadth + underlying + high-beta leveraged ETF conviction."""
         # Core index breadth across SPY, QQQ, SMH
         bull_b = 0
         bear_b = 0
@@ -214,17 +223,33 @@ class TradingEngine:
             elif q.price < q.vwap and q.ema6_5m < q.ema14_5m:
                 bear_b += 1
 
-        # Extended 20-symbol mega-cap/sector breadth diagnostic
-        pos_broad = sum(1 for s in ("SPY", "QQQ", "IWM", "SMH", "XLK", "NVDA", "AAPL", "MSFT", "META", "AMZN")
-                        if s in quotes and quotes[s].price > quotes[s].vwap)
+        # Extended 10-symbol mega-cap/semi breadth diagnostic
+        pos_broad = sum(
+            1 for s in ("SPY", "QQQ", "IWM", "SMH", "NVDA", "MU", "SNDK", "AMD", "AAPL", "MSFT")
+            if s in quotes and quotes[s].price > quotes[s].vwap
+        )
 
-        candidates: list[tuple[float, str, LeveragedPair, str]] = []
+        whitelisted_etfs = {
+            "SOXL", "SOXS", "NVDL", "NVD", "MUU", "MUZ", "SNXX", "SNDQ", "AMDL", "DAMD",
+            "TQQQ", "SQQQ", "SPXL", "SPXS", "QLD", "QID", "SSO", "SDS",
+        }
+        allow_tier2_fallback = (
+            (not self.mode.defensive_pairs_only)
+            and mins_since_open >= 135.0
+            and mins_to_close >= 90.0
+        )
+
+        tier1_cands: list[tuple[float, str, LeveragedPair, str]] = []
+        tier2_cands: list[tuple[float, str, LeveragedPair, str]] = []
+
         for pair in EXECUTION_PAIRS:
-            if self.mode.defensive_pairs_only and not pair.defensive_ok:
-                continue
-            # In aggressive modes, prefer pure 3x index/sector kings over 2x defensive gear
-            if (not self.mode.defensive_pairs_only) and pair.leverage < 3.0:
-                continue
+            if self.mode.defensive_pairs_only:
+                if not pair.defensive_ok:
+                    continue
+            else:
+                if pair.tier == 2 and (not allow_tier2_fallback or pair.leverage < 3.0):
+                    continue
+
             uq = quotes.get(pair.underlying)
             if not uq or uq.price <= 0 or uq.vwap <= 0 or uq.divergent:
                 continue
@@ -233,8 +258,7 @@ class TradingEngine:
                 eq = quotes.get(etf_sym)
                 if not eq or eq.price <= 0 or eq.vwap <= 0 or eq.divergent:
                     continue
-                # Liquidity guard (projected/actual dollar volume floor; allow relaxed check early on half-day)
-                if eq.dollar_vol > 0 and eq.dollar_vol < MIN_DOLLAR_VOLUME_USD * 0.25 and etf_sym not in ("SOXL", "SOXS", "TQQQ", "SQQQ", "SPXL", "SPXS", "NVDL", "NVD"):
+                if eq.dollar_vol > 0 and eq.dollar_vol < MIN_DOLLAR_VOLUME_USD * 0.25 and etf_sym not in whitelisted_etfs:
                     continue
 
                 # Asymmetric breadth filter: Bull >= 2/3, Bear == 3/3 unanimous breakdown
@@ -243,21 +267,20 @@ class TradingEngine:
                 if aligned_b < req_b:
                     continue
 
-                # Underlying trend confirmation
-                if side_dir == 1 and not (uq.price > uq.vwap and uq.ema6_5m > uq.ema14_5m and uq.ret_30m > 0.001):
+                # Underlying trend confirmation (stricter anti-stall floor blocks weak chases)
+                if side_dir == 1 and not (uq.price > uq.vwap and uq.ema6_5m > uq.ema14_5m and uq.ret_30m >= 0.0020):
                     continue
-                if side_dir == -1 and not (uq.price < uq.vwap and uq.ema6_5m < uq.ema14_5m and uq.ret_30m < -0.0015):
+                if side_dir == -1 and not (uq.price < uq.vwap and uq.ema6_5m < uq.ema14_5m and uq.ret_30m <= -0.0025):
                     continue
 
-                # ETF trend & anti-chasing filter (above VWAP by 0.15%-4.0%, EMA6 > EMA14, 30m ret > 0.4%)
+                # ETF trend & anti-chasing filter (above VWAP by 0.15%-3.2%, EMA6 > EMA14, 30m ret >= 0.45%)
                 vwap_ext = eq.price / eq.vwap - 1.0
-                if vwap_ext < 0.0015 or vwap_ext > 0.040:
+                if vwap_ext < 0.0015 or vwap_ext > 0.032:
                     continue
                 if eq.ema6_5m <= eq.ema14_5m:
                     continue
-                if eq.ret_30m <= 0.004:
+                if eq.ret_30m < 0.0045:
                     continue
-                # Never buy into an active 5m plunge or extreme blowoff
                 if eq.ret_5m < -0.006 or eq.rsi_5m > 86.0:
                     continue
 
@@ -265,16 +288,21 @@ class TradingEngine:
                 if aligned_b == 3:
                     score *= 1.15
                 reason = (
-                    f"dir={'BULL' if side_dir==1 else 'BEAR'} breadth={aligned_b}/3 broad={pos_broad}/10 "
+                    f"T{pair.tier} dir={'BULL' if side_dir==1 else 'BEAR'} breadth={aligned_b}/3 broad={pos_broad}/10 "
                     f"u={pair.underlying}({uq.ret_30m*100:+.2f}%) vw_ext={vwap_ext*100:+.2f}% "
                     f"r30={eq.ret_30m*100:+.2f}% score={score:.2f}"
                 )
-                candidates.append((score, etf_sym, pair, reason))
+                if pair.tier == 1:
+                    tier1_cands.append((score, etf_sym, pair, reason))
+                else:
+                    tier2_cands.append((score, etf_sym, pair, reason))
 
-        if not candidates:
+        # Strictly prioritize Tier-1 high-beta semi/memory core; use Tier-2 only in defensive mode or late fallback
+        pool = tier1_cands if tier1_cands else tier2_cands
+        if not pool:
             return None
-        candidates.sort(key=lambda x: x[0], reverse=True)
-        best_score, best_sym, best_pair, best_reason = candidates[0]
+        pool.sort(key=lambda x: x[0], reverse=True)
+        best_score, best_sym, best_pair, best_reason = pool[0]
         return (best_sym, best_pair, best_score, best_reason)
 
     def _run_final_day_compliance_if_needed(
@@ -422,8 +450,12 @@ class TradingEngine:
                 self.log(f"[LOCK] Hard MPPM profit barrier hit at {gain_day_ret*100:+.2f}%! Locked in cash. flat_ok={ok}")
                 return "DAY_LOCKED_PROFIT"
 
-            # 2d. Partial profit bank (lock 35%-50% into USD cash, keep runner)
-            if (not self.state.partial_banked) and gain_day_ret >= self.mode.partial_bank_pnl:
+            # 2d. Partial profit bank (only when mode configures partial_bank_frac > 0)
+            if (
+                (not self.state.partial_banked)
+                and self.mode.partial_bank_frac > 0.0
+                and gain_day_ret >= self.mode.partial_bank_pnl
+            ):
                 for sym, pos in positions.items():
                     trim_qty = pos.qty * self.mode.partial_bank_frac
                     ref_px = price_hints.get(sym) or pos.mark_price or pos.avg_cost
@@ -469,7 +501,7 @@ class TradingEngine:
 
                     if target_stage > 0 and q.price > pos.avg_cost * 1.002 and q.price > q.vwap and q.ema6_5m >= q.ema14_5m:
                         max_g = min(pair.max_gross, self.mode.max_gross_cap, MAX_GROSS_EQUITY_MULT)
-                        stage_frac = 0.72 if target_stage == 2 else 1.00
+                        stage_frac = 0.74 if target_stage == 2 else 1.00
                         desired_notional = acct.equity * max_g * stage_frac
                         cur_notional = abs(pos.market_value)
                         # Respect venue buying power cushion
@@ -515,7 +547,11 @@ class TradingEngine:
         # Safely merge exact exchange 5m bars from CNBC once right when entry window opens (never wipes live bars!)
         day_compact = day_str.replace("-", "")
         if self.state.resynced_post_open_day != day_compact:
-            core_syms = ["SPY", "QQQ", "SMH", "SOXL", "SOXS", "TQQQ", "SQQQ", "SPXL", "SPXS", "QLD", "QID", "SSO", "SDS"]
+            core_syms = [
+                "SPY", "QQQ", "SMH", "NVDA", "MU", "SNDK", "AMD",
+                "SOXL", "SOXS", "NVDL", "NVD", "MUU", "MUZ", "SNXX", "SNDQ", "AMDL", "DAMD",
+                "TQQQ", "SQQQ", "SPXL", "SPXS",
+            ]
             loaded = self.feed.bootstrap_day(day_compact, core_syms, reset=False)
             self.state.resynced_post_open_day = day_compact
             self.state_store.save(self.state)
@@ -525,7 +561,7 @@ class TradingEngine:
         if mins_to_close < 50.0:
             return f"LATE_NO_NEW_ENTRY(T-{mins_to_close:.0f}m)"
 
-        pick = self.select_best_entry(quotes)
+        pick = self.select_best_entry(quotes, mins_since_open=mins_since_open, mins_to_close=mins_to_close)
         if pick is None:
             return f"SCAN_FLAT(quotes={len(quotes)}, T-{mins_to_close:.0f}m)"
 

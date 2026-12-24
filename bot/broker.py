@@ -19,6 +19,7 @@ from bot.config import (
     COMPETITION_TO_ISO,
     MAX_ORDER_EQUITY_FRAC,
     TAGGED_ORDER_RE,
+    WHOLE_SHARE_SYMBOLS,
 )
 
 
@@ -108,7 +109,7 @@ class PredictedBroker:
         self._next_seq = seq_allocator
         self._on_order_accepted = on_order_accepted
         self._sleep = sleep_fn
-        self.qty_increments: dict[str, float] = {}
+        self.qty_increments: dict[str, float] = {sym: 1.0 for sym in WHOLE_SHARE_SYMBOLS}
 
     def _request(
         self,
@@ -310,10 +311,10 @@ class PredictedBroker:
     def _round_qty(self, symbol: str, qty: float) -> str:
         inc = self.qty_increments.get(symbol, 1e-6)
         if inc >= 1.0:
-            whole = math.floor(qty)
+            whole = math.floor(qty + 1e-9)
             return str(max(0, whole))
         # Use 4 decimal places safely floored to avoid overselling tiny rounding dust
-        floored = math.floor(qty * 10000.0) / 10000.0
+        floored = math.floor(qty * 10000.0 + 1e-9) / 10000.0
         return f"{floored:.4f}".rstrip("0").rstrip(".")
 
     def _submit_single_order(self, payload: dict[str, Any]) -> dict[str, Any]:

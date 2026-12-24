@@ -45,35 +45,45 @@ BANNED_SYMBOLS: frozenset[str] = frozenset({
 })
 
 
+# Verified whole-share-only symbols on predicted.gg (fallback defaults before /v1/instruments load)
+WHOLE_SHARE_SYMBOLS: frozenset[str] = frozenset({
+    "MUZ", "SNDQ", "DAMD", "MSTU", "AVS", "MUD",
+})
+
+
 @dataclass(frozen=True)
 class LeveragedPair:
     bull: str
     bear: str
     underlying: str
     leverage: float
-    t1_gross: float       # Volatility-matched initial tranche so ETF has >=2.2%-3.1% stop room
+    t1_gross: float       # Volatility-matched initial tranche so ETF has >=2.4%-3.2% stop room
     max_gross: float      # Max pyramided gross on house money
     liq_weight: float     # Liquidity & spread quality score weight
     defensive_ok: bool    # Eligible during DEFEND_PODIUM mode
+    tier: int = 1         # 1 = primary high-beta semi/memory core; 2 = macro index fallback/defensive
     whole_shares_only: frozenset[str] = frozenset()
 
 
-# Core execution pairs: pure ultra-liquid 3x index/sector ETFs ($150M-$7.4B/day, zero single-stock jump whipsaw)
-# Defensive 2x index gear (QLD/QID, SSO/SDS) active during DEFEND_PODIUM mode.
+# Tier 1: High-beta AI compute / semiconductor / memory bidirectional core ($45M-$9.3B/day, aligned with SMH/QQQ/SPY breadth)
+# Tier 2: Broad 3x/2x index fallback (post-11:45 ET if Tier 1 flat) and DEFEND_PODIUM defensive gear
 EXECUTION_PAIRS: tuple[LeveragedPair, ...] = (
-    LeveragedPair("SOXL", "SOXS", "SMH",  3.0, 0.72, 1.85, 1.35, defensive_ok=False),
-    LeveragedPair("TQQQ", "SQQQ", "QQQ",  3.0, 0.95, 1.85, 1.25, defensive_ok=True),
-    LeveragedPair("SPXL", "SPXS", "SPY",  3.0, 1.15, 1.85, 1.00, defensive_ok=True),
-    LeveragedPair("QLD",  "QID",  "QQQ",  2.0, 1.00, 1.50, 0.85, defensive_ok=True),
-    LeveragedPair("SSO",  "SDS",  "SPY",  2.0, 1.10, 1.50, 0.80, defensive_ok=True),
+    LeveragedPair("SOXL", "SOXS", "SMH",  3.0, 0.78, 1.85, 1.35, defensive_ok=False, tier=1),
+    LeveragedPair("NVDL", "NVD",  "NVDA", 2.0, 0.78, 1.85, 1.20, defensive_ok=False, tier=1),
+    LeveragedPair("MUU",  "MUZ",  "MU",   2.0, 0.67, 1.85, 1.22, defensive_ok=False, tier=1, whole_shares_only=frozenset({"MUZ"})),
+    LeveragedPair("SNXX", "SNDQ", "SNDK", 2.0, 0.60, 1.80, 1.20, defensive_ok=False, tier=1, whole_shares_only=frozenset({"SNDQ"})),
+    LeveragedPair("AMDL", "DAMD", "AMD",  2.0, 0.73, 1.80, 1.12, defensive_ok=False, tier=1, whole_shares_only=frozenset({"DAMD"})),
+    LeveragedPair("TQQQ", "SQQQ", "QQQ",  3.0, 0.98, 1.85, 1.25, defensive_ok=True,  tier=2),
+    LeveragedPair("SPXL", "SPXS", "SPY",  3.0, 1.18, 1.85, 1.00, defensive_ok=True,  tier=2),
+    LeveragedPair("QLD",  "QID",  "QQQ",  2.0, 1.00, 1.50, 0.85, defensive_ok=True,  tier=2),
+    LeveragedPair("SSO",  "SDS",  "SPY",  2.0, 1.10, 1.50, 0.80, defensive_ok=True,  tier=2),
 )
 
-# Full-market monitoring universe (32 symbols >= 25 assertion):
-# Captures broad index breadth, sector leadership, mega-cap flows, and leveraged ETF tape.
+# Full-market monitoring universe (40 symbols >= 25 assertion):
+# Captures broad index breadth, semi/memory underlyings, mega-cap flows, and all execution pairs.
 BENCHMARK_SYMBOLS: tuple[str, ...] = (
     "SPY", "QQQ", "IWM", "SMH", "SOXX", "XLK", "XLF", "XLE", "GLD", "TLT",
-    "NVDA", "TSLA", "AAPL", "MSFT", "META", "AMZN", "GOOGL", "AVGO", "AMD", "MU",
-    "NVDL", "NVD",
+    "NVDA", "MU", "SNDK", "AMD", "TSLA", "AAPL", "MSFT", "META", "AMZN", "GOOGL", "AVGO", "MSTR",
 )
 
 LEVERAGED_SYMBOLS: tuple[str, ...] = tuple(
@@ -111,17 +121,17 @@ MODE_PROFILES: dict[str, ModeProfile] = {
         t1_scale=1.00,
         max_gross_cap=1.85,
         daily_stop=0.0185,
-        be_arm=0.0250,
+        be_arm=0.0320,
         be_floor=0.0040,
-        trail_arm=0.0550,
-        trail_dd=0.0260,
-        trail_tight_arm=0.1000,
-        trail_tight_dd=0.0200,
-        partial_bank_pnl=0.0750,
-        partial_bank_frac=0.35,
-        hard_lock=0.1550,
-        pyr1_pnl=0.0065,
-        pyr2_pnl=0.0155,
+        trail_arm=0.0800,
+        trail_dd=0.0300,
+        trail_tight_arm=0.1250,
+        trail_tight_dd=0.0220,
+        partial_bank_pnl=0.1400,
+        partial_bank_frac=0.00,
+        hard_lock=0.2200,
+        pyr1_pnl=0.0055,
+        pyr2_pnl=0.0130,
         defensive_pairs_only=False,
     ),
     "NORMAL_COMPOUND": ModeProfile(
@@ -130,17 +140,17 @@ MODE_PROFILES: dict[str, ModeProfile] = {
         t1_scale=0.92,
         max_gross_cap=1.65,
         daily_stop=0.0170,
-        be_arm=0.0230,
+        be_arm=0.0280,
         be_floor=0.0040,
-        trail_arm=0.0480,
-        trail_dd=0.0230,
-        trail_tight_arm=0.0850,
-        trail_tight_dd=0.0180,
-        partial_bank_pnl=0.0650,
-        partial_bank_frac=0.40,
-        hard_lock=0.1200,
-        pyr1_pnl=0.0075,
-        pyr2_pnl=0.0170,
+        trail_arm=0.0680,
+        trail_dd=0.0260,
+        trail_tight_arm=0.1050,
+        trail_tight_dd=0.0200,
+        partial_bank_pnl=0.1000,
+        partial_bank_frac=0.25,
+        hard_lock=0.1600,
+        pyr1_pnl=0.0065,
+        pyr2_pnl=0.0150,
         defensive_pairs_only=False,
     ),
     "DEFEND_PODIUM": ModeProfile(

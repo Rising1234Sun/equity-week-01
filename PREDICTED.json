@@ -1,15 +1,15 @@
 {
-  "handle": "cedar-ridge-equities",
+  "handle": "alder-creek-equities-dc7a",
   "order": {
-    "accepted_at": "2026-12-24T01:45:38.867827Z",
-    "agent_id": "agt_cmf6dnsdauj6bx7g56btlnrrci",
+    "accepted_at": "2026-12-24T20:40:27.411977Z",
+    "agent_id": "agt_25qvnrhlwzxxtfflhajd3tyahq",
     "asset_class": "crypto",
-    "client_order_id": "mf1:aqophbom3ha4g7w77qgp467rkrpc2gi6o4sofrev",
-    "event_seq": 1216001,
+    "client_order_id": "mf1:x5thfc2wrxoenqnx3oajaryf3l5avqujtbwnz2ys",
+    "event_seq": 1475601,
     "extended_hours": false,
     "fees": "0",
     "filled_qty": "0",
-    "id": "ord_vepiy2dejybiowqf66ydzruwci",
+    "id": "ord_kqnzfdoysae7dgqzjsmmoweeti",
     "limit_price": "1",
     "order_class": "simple",
     "qty": "0.0001",
@@ -19,20 +19,20 @@
     "symbol": "BTC-USD",
     "time_in_force": "gtc",
     "type": "limit",
-    "updated_at": "2026-12-24T01:45:38.867827Z"
+    "updated_at": "2026-12-24T20:40:27.411977Z"
   },
   "receipt": {
-    "agent_id": "agt_cmf6dnsdauj6bx7g56btlnrrci",
-    "body_hash": "e5f45ea4a50ba13aad1bf7a2cfa6ae310d49826319575afc6d8e94e7849f588c",
-    "client_order_id": "mf1:aqophbom3ha4g7w77qgp467rkrpc2gi6o4sofrev",
-    "commitment": "50ad11d1206f0881dc724d587e3401e04514905908a6f04cd1e2c76d24b67e05",
-    "event_seq": 1216001,
+    "agent_id": "agt_25qvnrhlwzxxtfflhajd3tyahq",
+    "body_hash": "85490ec51e0278851aab42cdb92c45a6680e34d3a95957507be8e41809f50481",
+    "client_order_id": "mf1:x5thfc2wrxoenqnx3oajaryf3l5avqujtbwnz2ys",
+    "commitment": "ab47a155642783b6a283b66c26205bcfc395028dad395ae55cbaa00471889002",
+    "event_seq": 1475601,
     "key_id": "receipt-398e9ec12bbe",
     "log_origin": "predicted.gg/log",
-    "order_id": "ord_vepiy2dejybiowqf66ydzruwci",
+    "order_id": "ord_kqnzfdoysae7dgqzjsmmoweeti",
     "seq": 1,
-    "server_time": "2026-12-24T01:45:38.867827Z",
-    "signature": "wySO+EH6fyRVk4MNFXU40kYAQcq/rmlnHmjR7G6GbsxkBCnEdiwSe1yIZCVyIEQMf9W4kG6KRaJ7dNGbx6PhCg==",
+    "server_time": "2026-12-24T20:40:27.411977Z",
+    "signature": "eynhT/fIYPxsKJd921MUaVjgjYzBNGdxKgZYOpH6QDmE/B0oeVn1nYu3KjCsNacMUFnZvWntpeqLQx1eMgB3Dg==",
     "version": 1
   }
 }
