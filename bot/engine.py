@@ -12,9 +12,12 @@ from typing import Any, Callable
 
 from bot.broker import AccountSnapshot, PositionSnapshot, PredictedBroker, StockClock
 from bot.config import (
+    ENTRY_CONFIRM_TICKS,
     EXECUTION_PAIRS,
     FALLBACK_SESSIONS_UTC,
     FLATTEN_MINUTES_BEFORE_CLOSE,
+    FRESH_HIGH_PROXIMITY,
+    IDX_DAY_CHG_GUARD,
     LEADERBOARD_REFRESH_SECONDS,
     LeveragedPair,
     MAX_GROSS_EQUITY_MULT,
@@ -24,6 +27,7 @@ from bot.config import (
     MODE_PROFILES,
     ModeProfile,
     MONITOR_UNIVERSE,
+    UNDERLYING_DAY_CHG_GUARD,
 )
 from bot.feeds import DualMarketFeed, SymbolQuote
 from bot.leaderboard import RaceStandings, evaluate_standings
@@ -46,6 +50,8 @@ class PersistedState:
     resynced_post_open_day: str = ""
     accepted_orders_local: int = 0
     tagged_orders_local: int = 0
+    pending_entry_symbol: str = ""
+    pending_entry_ticks: int = 0
     last_reason: str = ""
     notes: dict[str, Any] = field(default_factory=dict)
 
@@ -185,6 +191,8 @@ class TradingEngine:
             self.state.entry_ts = time.time() if positions else 0.0
             self.state.pyramid_stage = 1 if positions else 0
             self.state.partial_banked = False
+            self.state.pending_entry_symbol = ""
+            self.state.pending_entry_ticks = 0
             self.state.last_reason = "new_session_init"
             self.state_store.save(self.state)
             self.log(
@@ -211,9 +219,11 @@ class TradingEngine:
         mins_to_close: float = 180.0,
     ) -> tuple[str, LeveragedPair, float, str] | None:
         """Evaluate broad market breadth + underlying + high-beta leveraged ETF conviction."""
-        # Core index breadth across SPY, QQQ, SMH
+        # Core index breadth across SPY, QQQ, SMH + previous-close macro regime guard
         bull_b = 0
         bear_b = 0
+        red_idx = 0
+        green_idx = 0
         for bm in ("SPY", "QQQ", "SMH"):
             q = quotes.get(bm)
             if not q or q.price <= 0 or q.vwap <= 0:
@@ -222,6 +232,11 @@ class TradingEngine:
                 bull_b += 1
             elif q.price < q.vwap and q.ema6_5m < q.ema14_5m:
                 bear_b += 1
+            if bm in ("SPY", "QQQ"):
+                if q.change_pct < -IDX_DAY_CHG_GUARD:
+                    red_idx += 1
+                elif q.change_pct > IDX_DAY_CHG_GUARD:
+                    green_idx += 1
 
         # Extended 10-symbol mega-cap/semi breadth diagnostic
         pos_broad = sum(
@@ -267,13 +282,25 @@ class TradingEngine:
                 if aligned_b < req_b:
                     continue
 
-                # Underlying trend confirmation (stricter anti-stall floor blocks weak chases)
-                if side_dir == 1 and not (uq.price > uq.vwap and uq.ema6_5m > uq.ema14_5m and uq.ret_30m >= 0.0020):
+                # V7 Macro & own-underlying previous-close alignment (blocks gap-down dead-cat bounce traps)
+                if side_dir == 1:
+                    if red_idx >= 2:
+                        continue
+                    if uq.change_pct < -UNDERLYING_DAY_CHG_GUARD:
+                        continue
+                else:
+                    if green_idx >= 2:
+                        continue
+                    if uq.change_pct > UNDERLYING_DAY_CHG_GUARD:
+                        continue
+
+                # Underlying trend confirmation (stricter anti-stall floor + non-rolling 15m momentum)
+                if side_dir == 1 and not (uq.price > uq.vwap and uq.ema6_5m > uq.ema14_5m and uq.ret_30m >= 0.0020 and uq.ret_15m >= 0.0):
                     continue
-                if side_dir == -1 and not (uq.price < uq.vwap and uq.ema6_5m < uq.ema14_5m and uq.ret_30m <= -0.0025):
+                if side_dir == -1 and not (uq.price < uq.vwap and uq.ema6_5m < uq.ema14_5m and uq.ret_30m <= -0.0025 and uq.ret_15m <= 0.0):
                     continue
 
-                # ETF trend & anti-chasing filter (above VWAP by 0.15%-3.2%, EMA6 > EMA14, 30m ret >= 0.45%)
+                # ETF trend, anti-chasing, and fresh-session-high proximity filter
                 vwap_ext = eq.price / eq.vwap - 1.0
                 if vwap_ext < 0.0015 or vwap_ext > 0.032:
                     continue
@@ -283,14 +310,19 @@ class TradingEngine:
                     continue
                 if eq.ret_5m < -0.006 or eq.rsi_5m > 86.0:
                     continue
+                prior_hi = eq.prior_high_px if eq.prior_high_px > 0 else eq.high_px
+                if prior_hi > 0 and eq.price < prior_hi * FRESH_HIGH_PROXIMITY:
+                    continue
+                if eq.high_px > 0 and eq.price < eq.high_px * 0.990:
+                    continue
 
                 score = (abs(uq.ret_30m) * 100.0 + eq.ret_30m * 28.0) * pair.liq_weight
                 if aligned_b == 3:
                     score *= 1.15
                 reason = (
                     f"T{pair.tier} dir={'BULL' if side_dir==1 else 'BEAR'} breadth={aligned_b}/3 broad={pos_broad}/10 "
-                    f"u={pair.underlying}({uq.ret_30m*100:+.2f}%) vw_ext={vwap_ext*100:+.2f}% "
-                    f"r30={eq.ret_30m*100:+.2f}% score={score:.2f}"
+                    f"u={pair.underlying}(day={uq.change_pct*100:+.1f}%,r30={uq.ret_30m*100:+.2f}%) "
+                    f"vw_ext={vwap_ext*100:+.2f}% r30={eq.ret_30m*100:+.2f}% score={score:.2f}"
                 )
                 if pair.tier == 1:
                     tier1_cands.append((score, etf_sym, pair, reason))
@@ -563,9 +595,24 @@ class TradingEngine:
 
         pick = self.select_best_entry(quotes, mins_since_open=mins_since_open, mins_to_close=mins_to_close)
         if pick is None:
+            if self.state.pending_entry_ticks > 0:
+                self.state.pending_entry_symbol = ""
+                self.state.pending_entry_ticks = 0
+                self.state_store.save(self.state)
             return f"SCAN_FLAT(quotes={len(quotes)}, T-{mins_to_close:.0f}m)"
 
         etf_sym, pair, score, reason = pick
+        # V7 2-tick live persistence confirmation: prevents single-tick intrabar wick snipes
+        if self.state.pending_entry_symbol == etf_sym:
+            self.state.pending_entry_ticks += 1
+        else:
+            self.state.pending_entry_symbol = etf_sym
+            self.state.pending_entry_ticks = 1
+        if self.state.pending_entry_ticks < ENTRY_CONFIRM_TICKS:
+            self.state_store.save(self.state)
+            self.log(f"[CONFIRM {self.state.pending_entry_ticks}/{ENTRY_CONFIRM_TICKS}] Candidate {etf_sym} | {reason}")
+            return f"CONFIRM({etf_sym}, {self.state.pending_entry_ticks}/{ENTRY_CONFIRM_TICKS})"
+
         q = quotes[etf_sym]
         t1_gross = min(pair.t1_gross * self.mode.t1_scale, self.mode.max_gross_cap, MAX_GROSS_EQUITY_MULT)
         target_notional = min(acct.equity * t1_gross, acct.buying_power * 0.94)
@@ -579,6 +626,8 @@ class TradingEngine:
             self.state.entry_ts = now_ts
             self.state.pyramid_stage = 1
             self.state.partial_banked = False
+            self.state.pending_entry_symbol = ""
+            self.state.pending_entry_ticks = 0
             self.state.last_reason = f"open_{etf_sym}"
             self.state_store.save(self.state)
             self.log(

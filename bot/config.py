@@ -30,6 +30,12 @@ LEADERBOARD_REFRESH_SECONDS = 300  # Refresh live race standings every 5 minutes
 PRICE_DIVERGENCE_MAX = 0.015       # Max 1.5% tolerance between TradingView & CNBC feeds
 MIN_DOLLAR_VOLUME_USD = 20_000_000 # Reject illiquid symbols below $20M traded value
 
+# V7 anti-dead-cat-bounce, macro regime alignment, and wick-rejection guards
+IDX_DAY_CHG_GUARD = 0.0025         # Block BULL when SPY & QQQ both < -0.25% vs prev close (sym. BEAR)
+UNDERLYING_DAY_CHG_GUARD = 0.0150  # Block BULL when underlying < -1.5% on day (sym. BEAR)
+FRESH_HIGH_PROXIMITY = 0.993       # Candidate ETF must be within 0.7% of prior session high
+ENTRY_CONFIRM_TICKS = 2            # Require 2 consecutive live ticks (~45s) to block wick snipes
+
 # Fallback NYSE regular session schedule (UTC), overridden live by GET /v1/clock
 FALLBACK_SESSIONS_UTC: dict[str, tuple[str, str]] = {
     "2026-12-24": ("14:30:00", "18:00:00"),  # Christmas Eve early close (13:00 ET)
@@ -130,8 +136,8 @@ MODE_PROFILES: dict[str, ModeProfile] = {
         partial_bank_pnl=0.1400,
         partial_bank_frac=0.00,
         hard_lock=0.2200,
-        pyr1_pnl=0.0055,
-        pyr2_pnl=0.0130,
+        pyr1_pnl=0.0045,
+        pyr2_pnl=0.0110,
         defensive_pairs_only=False,
     ),
     "NORMAL_COMPOUND": ModeProfile(

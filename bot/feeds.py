@@ -83,6 +83,7 @@ class SymbolQuote:
     bar_count: int
     source: str
     divergent: bool = False
+    prior_high_px: float = 0.0
 
 
 class IntradayBarStore:
@@ -186,6 +187,13 @@ class IntradayBarStore:
         ref_idx = max(0, len(arr) - 7)
         ret30 = (arr[-1].close / arr[ref_idx].close - 1.0) if arr[ref_idx].close > 0 else 0.0
         return (vw, e6, e14, ret30, len(arr))
+
+    def prior_session_high(self, symbol: str) -> float:
+        """Return max high across all completed prior 5m bars (excludes current forming bar)."""
+        arr = self.bars.get(symbol, [])
+        if len(arr) >= 2:
+            return max(b.high for b in arr[:-1])
+        return arr[0].high if arr else 0.0
 
 
 def fetch_tradingview_quotes(symbols: tuple[str, ...] | list[str]) -> dict[str, dict[str, float]]:
@@ -319,6 +327,7 @@ class DualMarketFeed:
             open_px = (cb["open"] if cb and cb["open"] > 0 else (tv["open"] if tv else px))
             high_px = max(px, cb["high"] if cb else px, tv["high"] if tv else px)
             low_px = min(px, cb["low"] if cb and cb["low"] > 0 else px, tv["low"] if tv and tv["low"] > 0 else px)
+            prior_high_px = self.bar_store.prior_session_high(sym) or high_px
             # Use local 5m session VWAP when >= 6 bars available, else TV exchange VWAP
             vwap = b_vw if (b_cnt >= 6 and b_vw > 0) else (tv["vwap"] if tv and tv["vwap"] > 0 else open_px)
             # Blend 5m EMA6/EMA14 with TV EMA10|5 / EMA20|5 when bar history is young
@@ -354,5 +363,6 @@ class DualMarketFeed:
                 bar_count=b_cnt,
                 source=src,
                 divergent=divergent,
+                prior_high_px=prior_high_px,
             )
         return out

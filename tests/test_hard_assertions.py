@@ -303,7 +303,12 @@ class TestHardAssertions(unittest.TestCase):
             eng.state.resynced_post_open_day = "20261224"
             eng._last_lb_refresh_ts = broker.clock.server_time.timestamp()
 
-            # 1. Entry T1 (must select Tier-1 high-beta leader, never slow TQQQ!)
+            # 1. Tick 1 must confirm (1/2) without entering on a single-tick wick spike!
+            st0 = eng.step()
+            self.assertTrue(st0.startswith("CONFIRM("), f"Expected CONFIRM(1/2), got {st0}")
+            self.assertEqual(eng.state.entries_today, 0)
+
+            # 1b. Tick 2 confirms persistence -> Entry T1 (must select Tier-1 high-beta leader, never slow TQQQ!)
             st1 = eng.step()
             self.assertTrue(st1.startswith("ENTERED("), f"Expected ENTERED, got {st1}")
             self.assertIn(eng.state.active_symbol, ("SOXL", "SOXS", "NVDL", "NVD", "MUU", "MUZ", "SNXX", "SNDQ", "AMDL", "DAMD"))
@@ -367,6 +372,53 @@ class TestHardAssertions(unittest.TestCase):
             pick_late = eng.select_best_entry(q, mins_since_open=140.0, mins_to_close=180.0)
             self.assertIsNotNone(pick_late)
             self.assertIn(pick_late[0], ("TQQQ", "SPXL"))
+
+    def test_v7_blocks_dec28_gap_down_dead_cat_bounce_and_faded_high(self) -> None:
+        broker = FakeBroker()
+        # Reproduce Dec 28 10:34 ET dead-cat bounce: SPY/QQQ red vs prev close, MU -3.0% red, MUU above intraday VWAP
+        q = _bull_quotes()
+        q["SPY"].change_pct = -0.0040
+        q["QQQ"].change_pct = -0.0065
+        q["MU"].change_pct = -0.0300
+        q["MUU"].change_pct = -0.0600
+        with tempfile.TemporaryDirectory() as td:
+            eng = TradingEngine(broker, FakeFeed(q), StateStore(Path(td) / "st.json"), log_fn=lambda _: None)
+            self.assertIsNone(eng.select_best_entry(q, mins_since_open=65.0, mins_to_close=325.0))
+
+        # Even if SPY/QQQ turn green, an ETF faded >1% below its prior session high must be blocked
+        q2 = _bull_quotes()
+        for sym in ("SOXL", "NVDL", "MUU", "SNXX", "AMDL", "TQQQ", "SPXL"):
+            q2[sym].prior_high_px = q2[sym].price * 1.020
+            q2[sym].high_px = q2[sym].price * 1.020
+        with tempfile.TemporaryDirectory() as td:
+            eng = TradingEngine(broker, FakeFeed(q2), StateStore(Path(td) / "st.json"), log_fn=lambda _: None)
+            self.assertIsNone(eng.select_best_entry(q2, mins_since_open=65.0, mins_to_close=325.0))
+
+    def test_v7_single_tick_wick_resets_without_entry(self) -> None:
+        broker = FakeBroker()
+        broker.clock.server_time = datetime(2026, 12, 24, 15, 35, 0, tzinfo=timezone.utc)
+        q_ok = _bull_quotes()
+        q_dead = _bull_quotes()
+        q_dead["SPY"].change_pct = -0.005
+        q_dead["QQQ"].change_pct = -0.007
+        feed = FakeFeed(q_ok)
+        with tempfile.TemporaryDirectory() as td:
+            eng = TradingEngine(broker, feed, StateStore(Path(td) / "st.json"), log_fn=lambda _: None)
+            eng.state.session_day = "2026-12-24"
+            eng.state.day_open_equity = 100_000.0
+            eng.state.peak_equity = 100_000.0
+            eng.state.day_status = "ACTIVE"
+            eng.state.bootstrapped_day = "20261224"
+            eng.state.resynced_post_open_day = "20261224"
+            eng._last_lb_refresh_ts = broker.clock.server_time.timestamp()
+
+            # Tick 1 fires CONFIRM 1/2
+            self.assertTrue(eng.step().startswith("CONFIRM("))
+            # Tick 2 fades -> must reset to SCAN_FLAT with ZERO orders placed!
+            feed._quotes = q_dead
+            self.assertTrue(eng.step().startswith("SCAN_FLAT("))
+            self.assertEqual(eng.state.pending_entry_ticks, 0)
+            self.assertEqual(len(broker.submitted_orders), 0)
 
     def test_lagged_dev_board_never_forces_premature_defense(self) -> None:
         # Even if dev board claims we are #2 at MPPM=3.0 (lagged field!), must stay SPRINT_PURSUIT!

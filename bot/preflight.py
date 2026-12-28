@@ -7,14 +7,18 @@ from bot.broker import PredictedBroker
 from bot.config import (
     BANNED_SYMBOLS,
     BROWSER_USER_AGENT,
+    ENTRY_CONFIRM_TICKS,
     EXECUTION_PAIRS,
     FLATTEN_MINUTES_BEFORE_CLOSE,
+    FRESH_HIGH_PROXIMITY,
+    IDX_DAY_CHG_GUARD,
     LEVERAGED_SYMBOLS,
     MAX_GROSS_EQUITY_MULT,
     MAX_ORDER_EQUITY_FRAC,
     MIN_HOLD_SECONDS,
     MODE_PROFILES,
     MONITOR_UNIVERSE,
+    UNDERLYING_DAY_CHG_GUARD,
     WHOLE_SHARE_SYMBOLS,
     compute_mppm,
 )
@@ -85,5 +89,12 @@ def run_preflight_assertions() -> list[str]:
         for ws in p.whole_shares_only:
             assert ws in WHOLE_SHARE_SYMBOLS, f"{ws} missing from WHOLE_SHARE_SYMBOLS fallback"
     checks.append(f"tier1_highbeta={len(tier1_pairs)}_whole_share_guard_ok")
+
+    # 11. V7 anti-dead-cat-bounce regime alignment & multi-tick persistence guards
+    assert 0.0010 <= IDX_DAY_CHG_GUARD <= 0.0050, f"IDX_DAY_CHG_GUARD out of bounds: {IDX_DAY_CHG_GUARD}"
+    assert 0.0050 <= UNDERLYING_DAY_CHG_GUARD <= 0.0250, f"UNDERLYING_DAY_CHG_GUARD out of bounds: {UNDERLYING_DAY_CHG_GUARD}"
+    assert 0.985 <= FRESH_HIGH_PROXIMITY <= 0.998, f"FRESH_HIGH_PROXIMITY out of bounds: {FRESH_HIGH_PROXIMITY}"
+    assert ENTRY_CONFIRM_TICKS >= 2, f"ENTRY_CONFIRM_TICKS must be >= 2 to prevent wick snipes"
+    checks.append("v7_regime_and_persistence_guards_ok")
 
     return checks
