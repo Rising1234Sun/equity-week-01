@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import threading
+import time
 from typing import Any
 from urllib.request import Request, urlopen
 
@@ -18,6 +20,9 @@ from bot.config import (
 )
 
 MAKEFUN_LB_URL = f"https://make.fun/api/competitions/{COMPETITION_SLUG}/leaderboard"
+_LB_CACHE_LOCK = threading.Lock()
+_LB_CACHE_TS: float = 0.0
+_LB_CACHE_ENTRIES: list[dict[str, Any]] = []
 
 
 @dataclass
@@ -49,7 +54,12 @@ def count_remaining_sessions(now_utc: datetime) -> int:
     return rem
 
 
-def fetch_makefun_leaderboard(timeout: int = 15) -> list[dict[str, Any]]:
+def fetch_makefun_leaderboard(timeout: int = 15, cache_ttl_s: float = 240.0) -> list[dict[str, Any]]:
+    global _LB_CACHE_TS, _LB_CACHE_ENTRIES
+    now_m = time.monotonic()
+    with _LB_CACHE_LOCK:
+        if _LB_CACHE_ENTRIES and (now_m - _LB_CACHE_TS) < cache_ttl_s:
+            return list(_LB_CACHE_ENTRIES)
     req = Request(
         MAKEFUN_LB_URL,
         headers={"User-Agent": BROWSER_USER_AGENT, "Accept": "application/json"},
@@ -58,7 +68,11 @@ def fetch_makefun_leaderboard(timeout: int = 15) -> list[dict[str, Any]]:
     with urlopen(req, timeout=timeout) as resp:
         doc = json.loads(resp.read().decode("utf-8"))
     entries = doc.get("entries")
-    return entries if isinstance(entries, list) else []
+    out = entries if isinstance(entries, list) else []
+    with _LB_CACHE_LOCK:
+        _LB_CACHE_ENTRIES = list(out)
+        _LB_CACHE_TS = time.monotonic()
+    return out
 
 
 def select_mode(

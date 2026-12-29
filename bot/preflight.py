@@ -7,6 +7,7 @@ from bot.broker import PredictedBroker
 from bot.config import (
     BANNED_SYMBOLS,
     BROWSER_USER_AGENT,
+    DESK_PROFILES,
     ENTRY_CONFIRM_TICKS,
     EXECUTION_PAIRS,
     FLATTEN_MINUTES_BEFORE_CLOSE,
@@ -18,7 +19,9 @@ from bot.config import (
     MIN_HOLD_SECONDS,
     MODE_PROFILES,
     MONITOR_UNIVERSE,
+    PROVEN_2X_MARGIN_SYMBOLS,
     UNDERLYING_DAY_CHG_GUARD,
+    USE_INTEGER_QTY_FOR_BUYS,
     WHOLE_SHARE_SYMBOLS,
     compute_mppm,
 )
@@ -48,8 +51,9 @@ def run_preflight_assertions() -> list[str]:
 
     # 4. Strict size_cap guard (<= 22% equity per single order; venue cap is 25%)
     assert 0.05 <= MAX_ORDER_EQUITY_FRAC <= 0.22, f"Unsafe order slice cap: {MAX_ORDER_EQUITY_FRAC}"
-    assert MAX_GROSS_EQUITY_MULT <= 1.88, f"Unsafe gross leverage cap: {MAX_GROSS_EQUITY_MULT}"
-    checks.append(f"size_cap_slice={MAX_ORDER_EQUITY_FRAC:.2f}<=0.22")
+    assert MAX_GROSS_EQUITY_MULT <= 1.95, f"Unsafe gross leverage cap: {MAX_GROSS_EQUITY_MULT}"
+    assert USE_INTEGER_QTY_FOR_BUYS is True, "Buys must use integer qty for full 2.0x marginability"
+    checks.append(f"size_cap_slice={MAX_ORDER_EQUITY_FRAC:.2f}<=0.22_qty_margin_ok")
 
     # 5. Pre-close zero-overnight flatten >= 5 minutes before close
     assert FLATTEN_MINUTES_BEFORE_CLOSE >= 5.0, f"Pre-close buffer too tight: {FLATTEN_MINUTES_BEFORE_CLOSE}m"
@@ -96,5 +100,14 @@ def run_preflight_assertions() -> list[str]:
     assert 0.985 <= FRESH_HIGH_PROXIMITY <= 0.998, f"FRESH_HIGH_PROXIMITY out of bounds: {FRESH_HIGH_PROXIMITY}"
     assert ENTRY_CONFIRM_TICKS >= 2, f"ENTRY_CONFIRM_TICKS must be >= 2 to prevent wick snipes"
     checks.append("v7_regime_and_persistence_guards_ok")
+
+    # 12. V8 2.0x-marginable desk profiles integrity (zero 1.0x NVDL in primary V8 desks!)
+    assert len(DESK_PROFILES) >= 10, f"Expected >=10 V8 desk profiles, got {len(DESK_PROFILES)}"
+    for pname, prof in DESK_PROFILES.items():
+        assert "NVDL" not in prof.allowed_symbols, f"{pname} must not include 1.0x cash-capped NVDL"
+        for sym in prof.allowed_symbols:
+            assert sym in PROVEN_2X_MARGIN_SYMBOLS, f"{pname}: {sym} not in PROVEN_2X_MARGIN_SYMBOLS"
+        assert prof.target_gross <= MAX_GROSS_EQUITY_MULT
+    checks.append(f"v8_2x_margin_desks={len(DESK_PROFILES)}_ok")
 
     return checks

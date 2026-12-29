@@ -193,7 +193,7 @@ def _bull_quotes() -> dict[str, SymbolQuote]:
 class TestHardAssertions(unittest.TestCase):
     def test_preflight_passes_cleanly(self) -> None:
         checks = run_preflight_assertions()
-        self.assertGreaterEqual(len(checks), 9)
+        self.assertGreaterEqual(len(checks), 12)
 
     def test_avg_cost_never_confused_with_cost_basis(self) -> None:
         broker = FakeBroker()
@@ -218,7 +218,9 @@ class TestHardAssertions(unittest.TestCase):
         self.assertGreaterEqual(len(buys), 4)
         for o in broker.submitted_orders:
             self.assertRegex(o["client_order_id"], r"^mf1\.a1b2c3d4\.[0-9]+$")
-            self.assertLessEqual(float(o["notional"]), 10_000.0 + 1e-6)
+            self.assertNotIn("notional", o, "V8 buys must send integer qty for 2.0x marginability")
+            self.assertTrue(o["qty"].isdigit() and int(o["qty"]) >= 1)
+            self.assertLessEqual(float(o["qty"]) * 40.0, 10_000.0 + 1e-6)
 
         # Now flatten that entire $36k position under the same $10k size_cap!
         ok = broker.flatten_all_positions({"SOXL": 40.0})
@@ -308,10 +310,11 @@ class TestHardAssertions(unittest.TestCase):
             self.assertTrue(st0.startswith("CONFIRM("), f"Expected CONFIRM(1/2), got {st0}")
             self.assertEqual(eng.state.entries_today, 0)
 
-            # 1b. Tick 2 confirms persistence -> Entry T1 (must select Tier-1 high-beta leader, never slow TQQQ!)
+            # 1b. Tick 2 confirms persistence -> Entry T1 (must select proven 2.0x Tier-1 leader, NEVER 1.0x NVDL!)
             st1 = eng.step()
             self.assertTrue(st1.startswith("ENTERED("), f"Expected ENTERED, got {st1}")
-            self.assertIn(eng.state.active_symbol, ("SOXL", "SOXS", "NVDL", "NVD", "MUU", "MUZ", "SNXX", "SNDQ", "AMDL", "DAMD"))
+            self.assertIn(eng.state.active_symbol, ("SOXL", "SOXS", "SNXX", "SNDQ"))
+            self.assertNotEqual(eng.state.active_symbol, "NVDL")
             self.assertEqual(eng.state.pyramid_stage, 1)
 
             # 2. Fast confirmation PYR2 at +0.6% -> scales to ~1.37x
@@ -478,6 +481,104 @@ class TestHardAssertions(unittest.TestCase):
             src.write_text(json.dumps({"handle": "demo", "order": {}, "receipt": {}}), encoding="utf-8")
             verify_and_copy(src, dst)
             self.assertEqual(src.read_bytes(), dst.read_bytes())
+
+    def test_v8_session_bracket_entry_topup_hard_lock_and_pre_close_flatten(self) -> None:
+        broker = FakeBroker()
+        broker.ref_prices.update({"SOXL": 41.0, "SOXS": 34.0, "SNXX": 15.2, "SNDQ": 25.0})
+        q = _bull_quotes()
+        with tempfile.TemporaryDirectory() as td:
+            eng = TradingEngine(
+                broker, FakeFeed(q), StateStore(Path(td) / "st.json"),
+                log_fn=lambda _: None, desk_profile_name="soxl_bs",
+            )
+            eng.state.bootstrapped_day = "20261229"
+            eng._last_lb_refresh_ts = datetime(2026, 12, 29, 14, 30, 0, tzinfo=timezone.utc).timestamp()
+
+            # Day 4 (Dec 29) 14:31 UTC (1m after open) -> WAIT_BELL
+            broker.clock = StockClock(
+                server_time=datetime(2026, 12, 29, 14, 31, 0, tzinfo=timezone.utc),
+                session="regular", takes_market_orders=True,
+                next_open=datetime(2026, 12, 29, 14, 30, 0, tzinfo=timezone.utc),
+                next_close=datetime(2026, 12, 29, 21, 0, 0, tzinfo=timezone.utc),
+            )
+            self.assertTrue(eng.step().startswith("WAIT_BELL("))
+
+            # Day 4 14:32:30 UTC -> enters SOXL at ~1.92x via integer qty <= 18% slices
+            broker.clock.server_time = datetime(2026, 12, 29, 14, 32, 30, tzinfo=timezone.utc)
+            st_in = eng.step()
+            self.assertTrue(st_in.startswith("ENTERED_BRACKET(SOXL"), f"Got {st_in}")
+            pos = broker.get_positions()["SOXL"]
+            self.assertGreater(pos.market_value, 180_000.0)
+            for o in broker.submitted_orders:
+                self.assertNotIn("notional", o)
+                self.assertTrue(o["qty"].isdigit())
+
+            # Simulate partial fill (e.g. volume_cap left only $120k) at 14:38 UTC -> TOPUP fills rest!
+            broker.mock_positions[0]["qty"] = "3000"
+            broker.mock_positions[0]["market_value"] = f"{3000 * 41.0:.2f}"
+            broker.buying_power = 77_000.0
+            broker.clock.server_time = datetime(2026, 12, 29, 14, 38, 0, tzinfo=timezone.utc)
+            st_top = eng.step()
+            self.assertTrue(st_top.startswith("TOPUP(SOXL"), f"Got {st_top}")
+
+            # Simulate +28.5% rally -> hard barrier lock flattens cleanly!
+            broker.equity = 128_500.0
+            broker.clock.server_time = datetime(2026, 12, 29, 17, 0, 0, tzinfo=timezone.utc)
+            st_lock = eng.step()
+            self.assertEqual(st_lock, "DAY_LOCKED_PROFIT")
+            self.assertEqual(broker.get_positions(), {})
+
+            # Day 5 (Dec 30) 14:33 UTC -> soxl_bs switches to SOXS!
+            broker.equity = 128_500.0
+            broker.buying_power = 257_000.0
+            broker.reject_size_cap_above = 32_000.0
+            broker.clock = StockClock(
+                server_time=datetime(2026, 12, 30, 14, 33, 0, tzinfo=timezone.utc),
+                session="regular", takes_market_orders=True,
+                next_open=datetime(2026, 12, 30, 14, 30, 0, tzinfo=timezone.utc),
+                next_close=datetime(2026, 12, 30, 21, 0, 0, tzinfo=timezone.utc),
+            )
+            eng.state.bootstrapped_day = "20261230"
+            eng._last_lb_refresh_ts = broker.clock.server_time.timestamp()
+            st_d5 = eng.step()
+            self.assertTrue(st_d5.startswith("ENTERED_BRACKET(SOXS"), f"Got {st_d5}")
+
+            # Day 5 20:54:30 UTC (T-5.5m) -> mandatory pre-close zero-overnight flatten!
+            broker.clock.server_time = datetime(2026, 12, 30, 20, 54, 30, tzinfo=timezone.utc)
+            st_flat = eng.step()
+            self.assertTrue(st_flat.startswith("PRE_CLOSE_FLAT("), f"Got {st_flat}")
+            self.assertEqual(broker.get_positions(), {})
+
+    def test_v8_alpha_semi_2x_excludes_1x_nvdl_and_uses_integer_qty(self) -> None:
+        broker = FakeBroker()
+        q = _bull_quotes()
+        # Give NVDA/NVDL huge fake momentum so a broken filter would try to pick 1.0x NVDL
+        q["NVDA"].ret_30m = 0.08
+        q["NVDL"].ret_30m = 0.16
+        with tempfile.TemporaryDirectory() as td:
+            eng = TradingEngine(
+                broker, FakeFeed(q), StateStore(Path(td) / "st.json"),
+                log_fn=lambda _: None, desk_profile_name="alpha_semi_2x",
+            )
+            pick = eng.select_best_entry(q, mins_since_open=70.0, mins_to_close=250.0)
+            self.assertIsNotNone(pick)
+            self.assertNotEqual(pick[0], "NVDL")
+            self.assertIn(pick[0], ("SOXL", "SNXX"))
+
+    def test_v8_all_10_desk_profiles_and_fleet_module_import(self) -> None:
+        import bot.fleet as fleet_mod
+        from bot.config import DESK_PROFILES
+        self.assertTrue(callable(fleet_mod.main))
+        self.assertEqual(len(DESK_PROFILES), 10)
+        broker = FakeBroker()
+        q = _bull_quotes()
+        with tempfile.TemporaryDirectory() as td:
+            for pname in DESK_PROFILES:
+                eng = TradingEngine(
+                    broker, FakeFeed(q), StateStore(Path(td) / f"{pname}.json"),
+                    log_fn=lambda _: None, desk_profile_name=pname,
+                )
+                self.assertEqual(eng.desk_profile.name, pname)
 
     def test_zero_secrets_committed_in_repo(self) -> None:
         repo_root = Path(__file__).resolve().parent.parent

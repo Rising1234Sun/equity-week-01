@@ -12,6 +12,9 @@ from typing import Any, Callable
 
 from bot.broker import AccountSnapshot, PositionSnapshot, PredictedBroker, StockClock
 from bot.config import (
+    DEFAULT_DESK_PROFILE,
+    DESK_PROFILES,
+    DeskProfile,
     ENTRY_CONFIRM_TICKS,
     EXECUTION_PAIRS,
     FALLBACK_SESSIONS_UTC,
@@ -108,12 +111,15 @@ class TradingEngine:
         feed: DualMarketFeed,
         state_store: StateStore,
         log_fn: Callable[[str], None] = print,
+        desk_profile_name: str | None = None,
     ) -> None:
         self.broker = broker
         self.feed = feed
         self.state_store = state_store
         self.state = state_store.load()
         self.log = log_fn
+        prof_name = (desk_profile_name or os.environ.get("DESK_PROFILE") or DEFAULT_DESK_PROFILE).strip()
+        self.desk_profile: DeskProfile = DESK_PROFILES.get(prof_name, DESK_PROFILES[DEFAULT_DESK_PROFILE])
         self.mode: ModeProfile = MODE_PROFILES.get(self.state.mode_name, MODE_PROFILES["SPRINT_PURSUIT"])
         self.last_standings: RaceStandings | None = None
         self._last_lb_refresh_ts: float = 0.0
@@ -220,6 +226,12 @@ class TradingEngine:
     ) -> tuple[str, LeveragedPair, float, str] | None:
         """Evaluate broad market breadth + underlying + high-beta leveraged ETF conviction."""
         # Core index breadth across SPY, QQQ, SMH + previous-close macro regime guard
+        idx_guard = self.desk_profile.idx_chg_guard
+        u_guard = self.desk_profile.u_chg_guard
+        vw_ext_max = self.desk_profile.vw_ext_max
+        fresh_prox = self.desk_profile.fresh_high_prox
+        allowed_set = set(self.desk_profile.allowed_symbols)
+
         bull_b = 0
         bear_b = 0
         red_idx = 0
@@ -232,10 +244,10 @@ class TradingEngine:
                 bull_b += 1
             elif q.price < q.vwap and q.ema6_5m < q.ema14_5m:
                 bear_b += 1
-            if bm in ("SPY", "QQQ"):
-                if q.change_pct < -IDX_DAY_CHG_GUARD:
+            if bm in ("SPY", "QQQ") and idx_guard > 0:
+                if q.change_pct < -idx_guard:
                     red_idx += 1
-                elif q.change_pct > IDX_DAY_CHG_GUARD:
+                elif q.change_pct > idx_guard:
                     green_idx += 1
 
         # Extended 10-symbol mega-cap/semi breadth diagnostic
@@ -270,6 +282,8 @@ class TradingEngine:
                 continue
 
             for side_dir, etf_sym in ((1, pair.bull), (-1, pair.bear)):
+                if allowed_set and etf_sym not in allowed_set:
+                    continue
                 eq = quotes.get(etf_sym)
                 if not eq or eq.price <= 0 or eq.vwap <= 0 or eq.divergent:
                     continue
@@ -282,16 +296,16 @@ class TradingEngine:
                 if aligned_b < req_b:
                     continue
 
-                # V7 Macro & own-underlying previous-close alignment (blocks gap-down dead-cat bounce traps)
+                # V7/V8 Macro & own-underlying previous-close alignment
                 if side_dir == 1:
-                    if red_idx >= 2:
+                    if idx_guard > 0 and red_idx >= 2:
                         continue
-                    if uq.change_pct < -UNDERLYING_DAY_CHG_GUARD:
+                    if u_guard > 0 and uq.change_pct < -u_guard:
                         continue
                 else:
-                    if green_idx >= 2:
+                    if idx_guard > 0 and green_idx >= 2:
                         continue
-                    if uq.change_pct > UNDERLYING_DAY_CHG_GUARD:
+                    if u_guard > 0 and uq.change_pct > u_guard:
                         continue
 
                 # Underlying trend confirmation (stricter anti-stall floor + non-rolling 15m momentum)
@@ -302,7 +316,7 @@ class TradingEngine:
 
                 # ETF trend, anti-chasing, and fresh-session-high proximity filter
                 vwap_ext = eq.price / eq.vwap - 1.0
-                if vwap_ext < 0.0015 or vwap_ext > 0.032:
+                if vwap_ext < 0.0015 or vwap_ext > vw_ext_max:
                     continue
                 if eq.ema6_5m <= eq.ema14_5m:
                     continue
@@ -311,7 +325,7 @@ class TradingEngine:
                 if eq.ret_5m < -0.006 or eq.rsi_5m > 86.0:
                     continue
                 prior_hi = eq.prior_high_px if eq.prior_high_px > 0 else eq.high_px
-                if prior_hi > 0 and eq.price < prior_hi * FRESH_HIGH_PROXIMITY:
+                if fresh_prox > 0 and prior_hi > 0 and eq.price < prior_hi * fresh_prox:
                     continue
                 if eq.high_px > 0 and eq.price < eq.high_px * 0.990:
                     continue
@@ -373,9 +387,119 @@ class TradingEngine:
             if comp.window_fills >= 10 and comp.tagged_share >= 0.85:
                 break
 
-    def step(self) -> str:
+    def _resolve_bracket_symbol(self, day_str: str) -> str:
+        for d, sym in self.desk_profile.day_schedule:
+            if d == day_str:
+                return sym
+        if self.desk_profile.day_schedule:
+            return self.desk_profile.day_schedule[-1][1]
+        return self.desk_profile.allowed_symbols[0]
+
+    def _step_session_bracket(
+        self,
+        day_str: str,
+        now_ts: float,
+        mins_since_open: float,
+        mins_to_close: float,
+        acct: AccountSnapshot,
+        positions: dict[str, PositionSnapshot],
+        quotes: dict[str, SymbolQuote],
+        price_hints: dict[str, float],
+        day_ret: float,
+        risk_day_ret: float,
+        gain_day_ret: float,
+        peak_ret: float,
+    ) -> str:
+        """V8 Session Bracket Ladder: 2.0x buying-power integer-qty execution, hard barrier lock, T-6m flatten."""
+        sym = self._resolve_bracket_symbol(day_str)
+        target_gross = min(self.desk_profile.target_gross, MAX_GROSS_EQUITY_MULT)
+
+        if positions:
+            # Catastrophe liquidation guard (prevents ruin floor -100 under flash crash)
+            if risk_day_ret <= -self.desk_profile.daily_stop:
+                ok = self.broker.flatten_all_positions(price_hints)
+                self.state.day_status = "DAY_HALTED_STOP"
+                self.state.active_symbol = ""
+                self.state.pyramid_stage = 0
+                self.state.last_reason = f"catastrophe_stop({risk_day_ret*100:+.2f}%)"
+                self.state_store.save(self.state)
+                self.log(f"[STOP] Catastrophe guard triggered at {risk_day_ret*100:+.2f}% flat_ok={ok}")
+                return "DAY_HALTED_STOP"
+
+            # Hard optimal-stopping barrier lock (+28% / +32% single-day win)
+            if gain_day_ret >= self.desk_profile.hard_lock:
+                ok = self.broker.flatten_all_positions(price_hints)
+                self.state.day_status = "DAY_LOCKED_PROFIT"
+                self.state.active_symbol = ""
+                self.state.pyramid_stage = 0
+                self.state.last_reason = f"bracket_hard_lock({gain_day_ret*100:+.2f}%)"
+                self.state_store.save(self.state)
+                self.log(f"[LOCK] Bracket hard profit barrier hit at {gain_day_ret*100:+.2f}%! Locked in cash. flat_ok={ok}")
+                return "DAY_LOCKED_PROFIT"
+
+            # Auto-top-up across ticks during first 45m if minute-1 volume_cap deferred remaining slices
+            if self.state.day_status == "ACTIVE" and mins_since_open <= 45.0 and mins_to_close >= 60.0 and sym in positions:
+                q = quotes.get(sym)
+                ref_px = q.price if (q and q.price > 0) else positions[sym].mark_price
+                cur_mv = abs(positions[sym].market_value)
+                desired_notl = acct.equity * target_gross
+                max_add_bp = max(0.0, acct.buying_power * 0.94)
+                add_notl = min(desired_notl - cur_mv, max_add_bp)
+                if ref_px > 0 and cur_mv < desired_notl * 0.93 and add_notl >= acct.equity * 0.08:
+                    orders = self.broker.submit_chunked_buy(sym, add_notl, acct.equity, ref_px)
+                    if orders:
+                        self.state.pyramid_stage = 2
+                        self.state.last_reason = f"topup_{sym}"
+                        self.state_store.save(self.state)
+                        self.log(f"[TOPUP] Added ${add_notl:,.0f} to {sym} @ ~${ref_px:.2f} chunks={len(orders)}")
+                        return f"TOPUP({sym}, {len(orders)})"
+
+            held = next(iter(positions.keys()))
+            return f"HOLD_BRACKET({held} ret={day_ret*100:+.2f}% pk={peak_ret*100:+.2f}% T-{mins_to_close:.0f}m)"
+
+        # Flat state
+        self._run_final_day_compliance_if_needed(day_str, mins_to_close, acct, positions, quotes)
+        if self.state.day_status != "ACTIVE":
+            return f"{self.state.day_status}(ret={day_ret*100:+.2f}%, T-{mins_to_close:.0f}m)"
+        if not self.mode.allow_new_entries:
+            return f"CASH_LOCK({self.mode.name}, ret={day_ret*100:+.2f}%)"
+        if self.state.entries_today >= 1:
+            return f"DONE_TODAY(ret={day_ret*100:+.2f}%, T-{mins_to_close:.0f}m)"
+        if mins_since_open < self.desk_profile.min_open_wait:
+            return f"WAIT_BELL({mins_since_open:.1f}/{self.desk_profile.min_open_wait:.0f}m)"
+        if mins_to_close < 50.0:
+            return f"LATE_NO_NEW_ENTRY(T-{mins_to_close:.0f}m)"
+
+        q = quotes.get(sym)
+        if not q or q.price <= 0:
+            return f"WAIT_QUOTE({sym})"
+
+        target_notional = min(acct.equity * target_gross, acct.buying_power * 0.96)
+        if target_notional < 500.0:
+            return "SKIP_LOW_BP"
+        orders = self.broker.submit_chunked_buy(sym, target_notional, acct.equity, q.price)
+        if orders:
+            self.state.entries_today += 1
+            self.state.active_symbol = sym
+            self.state.entry_ts = now_ts
+            self.state.pyramid_stage = 1
+            self.state.partial_banked = False
+            self.state.last_reason = f"bracket_open_{sym}"
+            self.state_store.save(self.state)
+            self.log(
+                f"[ENTRY] BRACKET BUY {sym} target=${target_notional:,.0f} ({target_gross:.2f}x) @ ~${q.price:.2f} "
+                f"chunks={len(orders)} profile={self.desk_profile.name}"
+            )
+            return f"ENTERED_BRACKET({sym}, {len(orders)})"
+        return f"ENTRY_RETRY({sym})"
+
+    def step(
+        self,
+        shared_clock: StockClock | None = None,
+        shared_quotes: dict[str, SymbolQuote] | None = None,
+    ) -> str:
         """Execute one full live strategy cycle. Returns concise status tag."""
-        clock = self.broker.get_clock()
+        clock = shared_clock or self.broker.get_clock()
         now_utc = clock.server_time
         now_ts = now_utc.timestamp()
 
@@ -384,10 +508,8 @@ class TradingEngine:
 
         day_str = now_utc.strftime("%Y-%m-%d")
         open_dt, close_dt = session_bounds_utc(clock)
-        session_len_min = max(60.0, (close_dt - open_dt).total_seconds() / 60.0)
         mins_since_open = (now_utc - open_dt).total_seconds() / 60.0
         mins_to_close = (close_dt - now_utc).total_seconds() / 60.0
-        is_half_day = session_len_min <= 240.0
 
         acct = self.broker.get_account()
         if acct.equity <= 0.0:
@@ -397,7 +519,7 @@ class TradingEngine:
         self._init_new_session_if_needed(day_str, acct, positions)
         self._refresh_leaderboard_if_due(now_ts, now_utc)
 
-        quotes = self.feed.fetch_snapshot(now_utc)
+        quotes = shared_quotes if shared_quotes is not None else self.feed.fetch_snapshot(now_utc)
         price_hints = {s: q.price for s, q in quotes.items()}
 
         # Compute zero-lag live mark-to-market equity cross-check (protects against 60s venue mark lag)
@@ -413,10 +535,9 @@ class TradingEngine:
             if candidate_eq > 0 and abs(candidate_eq - acct.equity) / max(acct.equity, 1.0) <= 0.04:
                 live_mtm_eq = candidate_eq
 
-        risk_eq = min(acct.equity, live_mtm_eq)   # Conservative for stop-loss & drawdown checks
-        gain_eq = max(acct.equity, live_mtm_eq)   # Responsive for profit peak & barrier checks
+        risk_eq = min(acct.equity, live_mtm_eq)
+        gain_eq = max(acct.equity, live_mtm_eq)
 
-        # Update intraday equity peak
         if gain_eq > self.state.peak_equity:
             self.state.peak_equity = gain_eq
             self.state_store.save(self.state)
@@ -427,9 +548,7 @@ class TradingEngine:
         gain_day_ret = gain_eq / day_open_eq - 1.0
         peak_ret = self.state.peak_equity / day_open_eq - 1.0
 
-        # ------------------------------------------------------------------
         # PRIORITY 1: Mandatory pre-close flatten (zero overnight risk!)
-        # ------------------------------------------------------------------
         if mins_to_close <= FLATTEN_MINUTES_BEFORE_CLOSE:
             if positions:
                 ok = self.broker.flatten_all_positions(price_hints)
@@ -445,19 +564,29 @@ class TradingEngine:
                 self.state_store.save(self.state)
             return f"PRE_CLOSE_FLAT(ret={day_ret*100:+.2f}%)"
 
+        if self.desk_profile.kind == "session_bracket":
+            return self._step_session_bracket(
+                day_str, now_ts, mins_since_open, mins_to_close,
+                acct, positions, quotes, price_hints,
+                day_ret, risk_day_ret, gain_day_ret, peak_ret,
+            )
+
         # ------------------------------------------------------------------
         # PRIORITY 2: Active position risk management (Hard Stop / Barrier / Trail / Pyramid)
         # ------------------------------------------------------------------
         if positions:
             # 2a. Hard daily drawdown circuit breaker (MPPM gamma=10 shield; zero-lag MTM protected)
-            if risk_day_ret <= -self.mode.daily_stop:
+            eff_daily_stop = min(self.mode.daily_stop, self.desk_profile.daily_stop) if self.desk_profile.kind == "signal" else self.mode.daily_stop
+            if self.desk_profile.daily_stop > self.mode.daily_stop and self.mode.name == "SPRINT_PURSUIT":
+                eff_daily_stop = self.desk_profile.daily_stop
+            if risk_day_ret <= -eff_daily_stop:
                 ok = self.broker.flatten_all_positions(price_hints)
                 self.state.day_status = "DAY_HALTED_STOP"
                 self.state.active_symbol = ""
                 self.state.pyramid_stage = 0
                 self.state.last_reason = f"daily_hard_stop({risk_day_ret*100:+.2f}%)"
                 self.state_store.save(self.state)
-                self.log(f"[STOP] Daily hard stop triggered at {risk_day_ret*100:+.2f}% (acct={day_ret*100:+.2f}%, limit=-{self.mode.daily_stop*100:.2f}%) flat_ok={ok}")
+                self.log(f"[STOP] Daily hard stop triggered at {risk_day_ret*100:+.2f}% (acct={day_ret*100:+.2f}%, limit=-{eff_daily_stop*100:.2f}%) flat_ok={ok}")
                 return "DAY_HALTED_STOP"
 
             # 2b. Breakeven shield once peak profit cleared be_arm
@@ -572,7 +701,7 @@ class TradingEngine:
 
         # Unified 60-min post-open institutional wait (10:30 ET) on BOTH full days & half-days:
         # Strictly avoids 09:30-10:15 ET stop-runs & 10:00 ET macro release whipsaws.
-        min_open_wait = 60.0
+        min_open_wait = self.desk_profile.min_open_wait
         if mins_since_open < min_open_wait:
             return f"OBSERVE_OPEN({mins_since_open:.0f}/{min_open_wait:.0f}m, quotes={len(quotes)})"
 

@@ -22,7 +22,8 @@ TAGGED_ORDER_RE = re.compile(r"^mf1\.[0-9a-f]{8}\.[0-9]+$")
 
 # Hard execution & risk guardrails (enforced by pre-flight assertions at startup)
 MAX_ORDER_EQUITY_FRAC = 0.18       # Strictly <= 0.22 (25% venue size_cap margin)
-MAX_GROSS_EQUITY_MULT = 1.85       # Strictly <= 1.88 (2x buying power safety buffer)
+MAX_GROSS_EQUITY_MULT = 1.92       # Strictly <= 1.95 (2.0x buying power safety buffer)
+USE_INTEGER_QTY_FOR_BUYS = True    # Always send integer share qty (guarantees 2.0x marginability)
 FLATTEN_MINUTES_BEFORE_CLOSE = 6.0 # Start flatten at T-6m -> 100% USD cash by T-5m
 MIN_HOLD_SECONDS = 900             # 15 min minimum hold (except hard stop / lock / pre-close)
 POLL_INTERVAL_SECONDS = 30         # 30s live tick for timely stop & pyramid execution
@@ -71,19 +72,151 @@ class LeveragedPair:
     whole_shares_only: frozenset[str] = frozenset()
 
 
-# Tier 1: High-beta AI compute / semiconductor / memory bidirectional core ($45M-$9.3B/day, aligned with SMH/QQQ/SPY breadth)
+# Tier 1: Proven 2.0x-marginable high-beta semiconductor/memory core (NVDL excluded from V8 primary due to 1.0x cash cap)
 # Tier 2: Broad 3x/2x index fallback (post-11:45 ET if Tier 1 flat) and DEFEND_PODIUM defensive gear
 EXECUTION_PAIRS: tuple[LeveragedPair, ...] = (
-    LeveragedPair("SOXL", "SOXS", "SMH",  3.0, 0.78, 1.85, 1.35, defensive_ok=False, tier=1),
-    LeveragedPair("NVDL", "NVD",  "NVDA", 2.0, 0.78, 1.85, 1.20, defensive_ok=False, tier=1),
-    LeveragedPair("MUU",  "MUZ",  "MU",   2.0, 0.67, 1.85, 1.22, defensive_ok=False, tier=1, whole_shares_only=frozenset({"MUZ"})),
-    LeveragedPair("SNXX", "SNDQ", "SNDK", 2.0, 0.60, 1.80, 1.20, defensive_ok=False, tier=1, whole_shares_only=frozenset({"SNDQ"})),
-    LeveragedPair("AMDL", "DAMD", "AMD",  2.0, 0.73, 1.80, 1.12, defensive_ok=False, tier=1, whole_shares_only=frozenset({"DAMD"})),
-    LeveragedPair("TQQQ", "SQQQ", "QQQ",  3.0, 0.98, 1.85, 1.25, defensive_ok=True,  tier=2),
+    LeveragedPair("SOXL", "SOXS", "SMH",  3.0, 0.80, 1.92, 1.35, defensive_ok=False, tier=1),
+    LeveragedPair("SNXX", "SNDQ", "SNDK", 2.0, 0.65, 1.92, 1.32, defensive_ok=False, tier=1, whole_shares_only=frozenset({"SNDQ"})),
+    LeveragedPair("MUU",  "MUZ",  "MU",   2.0, 0.68, 1.85, 1.15, defensive_ok=False, tier=1, whole_shares_only=frozenset({"MUZ"})),
+    LeveragedPair("AMDL", "DAMD", "AMD",  2.0, 0.72, 1.80, 1.05, defensive_ok=False, tier=1, whole_shares_only=frozenset({"DAMD"})),
+    LeveragedPair("TQQQ", "SQQQ", "QQQ",  3.0, 0.98, 1.90, 1.25, defensive_ok=True,  tier=2),
     LeveragedPair("SPXL", "SPXS", "SPY",  3.0, 1.18, 1.85, 1.00, defensive_ok=True,  tier=2),
     LeveragedPair("QLD",  "QID",  "QQQ",  2.0, 1.00, 1.50, 0.85, defensive_ok=True,  tier=2),
     LeveragedPair("SSO",  "SDS",  "SPY",  2.0, 1.10, 1.50, 0.80, defensive_ok=True,  tier=2),
 )
+
+# Verified 2.0x-marginable high-beta symbols (proven >1.80x live equity weight on predicted.gg)
+PROVEN_2X_MARGIN_SYMBOLS: frozenset[str] = frozenset({
+    "SOXL", "SOXS", "SNXX", "SNDQ", "TQQQ", "SQQQ", "SPXL", "SPXS", "KOLD", "BOIL",
+})
+
+
+@dataclass(frozen=True)
+class DeskProfile:
+    name: str
+    kind: str                          # "signal" or "session_bracket"
+    allowed_symbols: tuple[str, ...]   # Whitelisted tradeable ETFs for this desk
+    target_gross: float = 1.92
+    daily_stop: float = 0.0185         # For signal desks; catastrophe guard for bracket desks
+    hard_lock: float = 0.28
+    min_open_wait: float = 60.0        # Minutes after regular open before entry
+    idx_chg_guard: float = 0.0025
+    u_chg_guard: float = 0.0150
+    vw_ext_max: float = 0.060
+    fresh_high_prox: float = 0.993
+    day_schedule: tuple[tuple[str, str], ...] = ()  # ((YYYY-MM-DD, SYMBOL), ...) for session_bracket
+
+
+DEFAULT_DESK_PROFILE = "alpha_semi_2x"
+
+DESK_PROFILES: dict[str, DeskProfile] = {
+    "alpha_semi_2x": DeskProfile(
+        name="alpha_semi_2x",
+        kind="signal",
+        allowed_symbols=("SOXL", "SOXS", "SNXX", "SNDQ", "TQQQ", "SQQQ"),
+        target_gross=1.92,
+        daily_stop=0.0185,
+        hard_lock=0.26,
+        min_open_wait=60.0,
+        idx_chg_guard=0.0025,
+        u_chg_guard=0.0150,
+        vw_ext_max=0.060,
+        fresh_high_prox=0.993,
+    ),
+    "alpha_vrev_2x": DeskProfile(
+        name="alpha_vrev_2x",
+        kind="signal",
+        allowed_symbols=("SOXL", "SOXS", "SNXX", "SNDQ"),
+        target_gross=1.92,
+        daily_stop=0.0220,
+        hard_lock=0.28,
+        min_open_wait=45.0,
+        idx_chg_guard=0.0,
+        u_chg_guard=0.0,
+        vw_ext_max=0.085,
+        fresh_high_prox=0.992,
+    ),
+    "soxl_bb": DeskProfile(
+        name="soxl_bb",
+        kind="session_bracket",
+        allowed_symbols=("SOXL", "SOXS"),
+        target_gross=1.92,
+        daily_stop=0.18,
+        hard_lock=0.28,
+        min_open_wait=2.0,
+        day_schedule=(("2026-12-29", "SOXL"), ("2026-12-30", "SOXL")),
+    ),
+    "soxl_bs": DeskProfile(
+        name="soxl_bs",
+        kind="session_bracket",
+        allowed_symbols=("SOXL", "SOXS"),
+        target_gross=1.92,
+        daily_stop=0.18,
+        hard_lock=0.28,
+        min_open_wait=2.0,
+        day_schedule=(("2026-12-29", "SOXL"), ("2026-12-30", "SOXS")),
+    ),
+    "soxl_sb": DeskProfile(
+        name="soxl_sb",
+        kind="session_bracket",
+        allowed_symbols=("SOXL", "SOXS"),
+        target_gross=1.92,
+        daily_stop=0.18,
+        hard_lock=0.28,
+        min_open_wait=2.0,
+        day_schedule=(("2026-12-29", "SOXS"), ("2026-12-30", "SOXL")),
+    ),
+    "soxl_ss": DeskProfile(
+        name="soxl_ss",
+        kind="session_bracket",
+        allowed_symbols=("SOXL", "SOXS"),
+        target_gross=1.92,
+        daily_stop=0.18,
+        hard_lock=0.28,
+        min_open_wait=2.0,
+        day_schedule=(("2026-12-29", "SOXS"), ("2026-12-30", "SOXS")),
+    ),
+    "snxx_bb": DeskProfile(
+        name="snxx_bb",
+        kind="session_bracket",
+        allowed_symbols=("SNXX", "SNDQ"),
+        target_gross=1.92,
+        daily_stop=0.22,
+        hard_lock=0.32,
+        min_open_wait=2.0,
+        day_schedule=(("2026-12-29", "SNXX"), ("2026-12-30", "SNXX")),
+    ),
+    "snxx_bs": DeskProfile(
+        name="snxx_bs",
+        kind="session_bracket",
+        allowed_symbols=("SNXX", "SNDQ"),
+        target_gross=1.92,
+        daily_stop=0.22,
+        hard_lock=0.32,
+        min_open_wait=2.0,
+        day_schedule=(("2026-12-29", "SNXX"), ("2026-12-30", "SNDQ")),
+    ),
+    "snxx_sb": DeskProfile(
+        name="snxx_sb",
+        kind="session_bracket",
+        allowed_symbols=("SNXX", "SNDQ"),
+        target_gross=1.92,
+        daily_stop=0.22,
+        hard_lock=0.32,
+        min_open_wait=2.0,
+        day_schedule=(("2026-12-29", "SNDQ"), ("2026-12-30", "SNXX")),
+    ),
+    "snxx_ss": DeskProfile(
+        name="snxx_ss",
+        kind="session_bracket",
+        allowed_symbols=("SNXX", "SNDQ"),
+        target_gross=1.92,
+        daily_stop=0.22,
+        hard_lock=0.32,
+        min_open_wait=2.0,
+        day_schedule=(("2026-12-29", "SNDQ"), ("2026-12-30", "SNDQ")),
+    ),
+}
 
 # Full-market monitoring universe (40 symbols >= 25 assertion):
 # Captures broad index breadth, semi/memory underlyings, mega-cap flows, and all execution pairs.
@@ -125,7 +258,7 @@ MODE_PROFILES: dict[str, ModeProfile] = {
         name="SPRINT_PURSUIT",
         allow_new_entries=True,
         t1_scale=1.00,
-        max_gross_cap=1.85,
+        max_gross_cap=1.92,
         daily_stop=0.0185,
         be_arm=0.0320,
         be_floor=0.0040,

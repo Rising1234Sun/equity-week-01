@@ -19,6 +19,7 @@ from bot.config import (
     COMPETITION_TO_ISO,
     MAX_ORDER_EQUITY_FRAC,
     TAGGED_ORDER_RE,
+    USE_INTEGER_QTY_FOR_BUYS,
     WHOLE_SHARE_SYMBOLS,
 )
 
@@ -355,10 +356,10 @@ class PredictedBroker:
         slice_cap = equity * cap_frac
         remaining = target_notional
         filled_orders: list[dict[str, Any]] = []
-        whole_only = self.qty_increments.get(symbol, 1e-6) >= 1.0
+        use_qty = USE_INTEGER_QTY_FOR_BUYS or (self.qty_increments.get(symbol, 1e-6) >= 1.0)
 
         safety_iters = 0
-        while remaining >= 50.0 and safety_iters < 24:
+        while remaining >= 50.0 and safety_iters < 32:
             safety_iters += 1
             cur_notional = min(remaining, slice_cap)
             retries_left = 4
@@ -375,7 +376,7 @@ class PredictedBroker:
                     "type": "market",
                     "time_in_force": "day",
                 }
-                if whole_only:
+                if use_qty:
                     shares = math.floor(cur_notional / ref_price)
                     if shares < 1:
                         return filled_orders
@@ -390,12 +391,16 @@ class PredictedBroker:
                     polled = self._poll_order_terminal(str(order.get("id") or ""))
                     final_order = polled or order
                     status = str(final_order.get("status") or "").lower()
-                    reason = str(final_order.get("reason") or "").lower()
-                    if status in ("cancelled", "canceled", "rejected") and ("volume_cap" in reason or "size_cap" in reason):
-                        cur_notional *= 0.5
-                        slice_cap = min(slice_cap, cur_notional)
-                        self._sleep(1.0)
-                        continue
+                    reason = " ".join(
+                        str(final_order.get(k) or "") for k in ("reason", "reject_reason", "cancel_reason")
+                    ).lower()
+                    if status in ("cancelled", "canceled", "rejected", "expired"):
+                        if any(k in reason for k in ("volume_cap", "size_cap", "buying_power", "margin")):
+                            cur_notional *= 0.5
+                            slice_cap = min(slice_cap, cur_notional)
+                            self._sleep(1.0)
+                            continue
+                        break
                     filled_orders.append(final_order)
                     remaining -= est_notional
                     placed = True
@@ -432,7 +437,7 @@ class PredictedBroker:
         filled_orders: list[dict[str, Any]] = []
 
         safety_iters = 0
-        while remaining > 1e-9 and safety_iters < 24:
+        while remaining > 1e-9 and safety_iters < 32:
             safety_iters += 1
             is_final_slice = remaining <= slice_qty_cap * 1.0001
             cur_qty = remaining if is_final_slice else slice_qty_cap
@@ -464,13 +469,17 @@ class PredictedBroker:
                     polled = self._poll_order_terminal(str(order.get("id") or ""))
                     final_order = polled or order
                     status = str(final_order.get("status") or "").lower()
-                    reason = str(final_order.get("reason") or "").lower()
-                    if status in ("cancelled", "canceled", "rejected") and ("volume_cap" in reason or "size_cap" in reason):
-                        cur_qty *= 0.5
-                        slice_qty_cap = min(slice_qty_cap, cur_qty)
-                        is_final_slice = False
-                        self._sleep(1.0)
-                        continue
+                    reason = " ".join(
+                        str(final_order.get(k) or "") for k in ("reason", "reject_reason", "cancel_reason")
+                    ).lower()
+                    if status in ("cancelled", "canceled", "rejected", "expired"):
+                        if any(k in reason for k in ("volume_cap", "size_cap")):
+                            cur_qty *= 0.5
+                            slice_qty_cap = min(slice_qty_cap, cur_qty)
+                            is_final_slice = False
+                            self._sleep(1.0)
+                            continue
+                        break
                     filled_orders.append(final_order)
                     remaining -= float(qty_str)
                     placed = True
