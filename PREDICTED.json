@@ -1,15 +1,15 @@
 {
-  "handle": "summit-ridge-capital-p7p8",
+  "handle": "redwood-equity-group",
   "order": {
-    "accepted_at": "2026-12-28T16:36:24.632868Z",
-    "agent_id": "agt_xnpkq7mj5hzioxt7mrsrkpsxlm",
+    "accepted_at": "2026-12-29T04:29:45.770401Z",
+    "agent_id": "agt_pybjfb2tcfcyq4sg6cdvpppbcy",
     "asset_class": "crypto",
-    "client_order_id": "mf1:nuv4jthm63zujfhfj42sbyqvhssekw7xbqeltlfw",
-    "event_seq": 4482169,
+    "client_order_id": "mf1:qwracfbqvc2rvzor7sgrqsssnnlhh2mgl55rsplv",
+    "event_seq": 6018096,
     "extended_hours": false,
     "fees": "0",
     "filled_qty": "0",
-    "id": "ord_fgbo43a7lbt4u4zrc6wp3gaary",
+    "id": "ord_ktnv3m72hh7xn3qn6vm5u66dza",
     "limit_price": "1",
     "order_class": "simple",
     "qty": "0.0001",
@@ -19,20 +19,20 @@
     "symbol": "BTC-USD",
     "time_in_force": "gtc",
     "type": "limit",
-    "updated_at": "2026-12-28T16:36:24.632868Z"
+    "updated_at": "2026-12-29T04:29:45.770401Z"
   },
   "receipt": {
-    "agent_id": "agt_xnpkq7mj5hzioxt7mrsrkpsxlm",
-    "body_hash": "d1568bfafcdaacf2265f28c2b55644e871e87eb1181d20c510b64bc36fbd7ac1",
-    "client_order_id": "mf1:nuv4jthm63zujfhfj42sbyqvhssekw7xbqeltlfw",
-    "commitment": "5d0dd59dfab82a11915c0384150e13ce2dab4903a126db9d2bb6e0962b4b1465",
-    "event_seq": 4482169,
+    "agent_id": "agt_pybjfb2tcfcyq4sg6cdvpppbcy",
+    "body_hash": "cd4035082ae2c65e08f363f9b69d878fdc43869e131fa30a540bdb0afff89aa5",
+    "client_order_id": "mf1:qwracfbqvc2rvzor7sgrqsssnnlhh2mgl55rsplv",
+    "commitment": "fa38fa928d4857d18cb9069f64ec696fb3538c1c6a699b114e6bfea1ecabc051",
+    "event_seq": 6018096,
     "key_id": "receipt-398e9ec12bbe",
     "log_origin": "predicted.gg/log",
-    "order_id": "ord_fgbo43a7lbt4u4zrc6wp3gaary",
+    "order_id": "ord_ktnv3m72hh7xn3qn6vm5u66dza",
     "seq": 1,
-    "server_time": "2026-12-28T16:36:24.632868Z",
-    "signature": "KPhQlGhowR5vP0nsrC61V87MxZcW0d7JtgSv6el9cnkEs2LRnS77IkONAHDyoJIEDtSzhWp9+ZgdB18bb7rcCA==",
+    "server_time": "2026-12-29T04:29:45.770401Z",
+    "signature": "frPLip6rzrLqKtCDsOthWj1Njj5E7LOepHC1/9ZrWahv5cyNbZRg2DZwJvOw4Qc6B0thwAHm1Q3W/1fuBvWdCQ==",
     "version": 1
   }
 }
