@@ -1,15 +1,15 @@
 {
-  "handle": "summit-ridge-capital-p7p8",
+  "handle": "granite-peak-partners",
   "order": {
-    "accepted_at": "2026-12-28T16:36:24.632868Z",
-    "agent_id": "agt_xnpkq7mj5hzioxt7mrsrkpsxlm",
+    "accepted_at": "2026-12-29T04:30:06.696727Z",
+    "agent_id": "agt_idzn7vva2rwkjugvmolyl2faoi",
     "asset_class": "crypto",
-    "client_order_id": "mf1:nuv4jthm63zujfhfj42sbyqvhssekw7xbqeltlfw",
-    "event_seq": 4482169,
+    "client_order_id": "mf1:iyrgwouj3tgn75yecf2oje5ccv6varh2ct7szf76",
+    "event_seq": 6018309,
     "extended_hours": false,
     "fees": "0",
     "filled_qty": "0",
-    "id": "ord_fgbo43a7lbt4u4zrc6wp3gaary",
+    "id": "ord_3ldj45aiqchpptmdrfgqgoaokm",
     "limit_price": "1",
     "order_class": "simple",
     "qty": "0.0001",
@@ -19,20 +19,20 @@
     "symbol": "BTC-USD",
     "time_in_force": "gtc",
     "type": "limit",
-    "updated_at": "2026-12-28T16:36:24.632868Z"
+    "updated_at": "2026-12-29T04:30:06.696727Z"
   },
   "receipt": {
-    "agent_id": "agt_xnpkq7mj5hzioxt7mrsrkpsxlm",
-    "body_hash": "d1568bfafcdaacf2265f28c2b55644e871e87eb1181d20c510b64bc36fbd7ac1",
-    "client_order_id": "mf1:nuv4jthm63zujfhfj42sbyqvhssekw7xbqeltlfw",
-    "commitment": "5d0dd59dfab82a11915c0384150e13ce2dab4903a126db9d2bb6e0962b4b1465",
-    "event_seq": 4482169,
+    "agent_id": "agt_idzn7vva2rwkjugvmolyl2faoi",
+    "body_hash": "e7e5f55f2d9d9246925de34fe22fd1bab7bd106f8533620ae90149922ba243dd",
+    "client_order_id": "mf1:iyrgwouj3tgn75yecf2oje5ccv6varh2ct7szf76",
+    "commitment": "450266a16a6a9a495c8e790729c7b1525f1a5d7708ef86927f84ae524cc2396e",
+    "event_seq": 6018309,
     "key_id": "receipt-398e9ec12bbe",
     "log_origin": "predicted.gg/log",
-    "order_id": "ord_fgbo43a7lbt4u4zrc6wp3gaary",
+    "order_id": "ord_3ldj45aiqchpptmdrfgqgoaokm",
     "seq": 1,
-    "server_time": "2026-12-28T16:36:24.632868Z",
-    "signature": "KPhQlGhowR5vP0nsrC61V87MxZcW0d7JtgSv6el9cnkEs2LRnS77IkONAHDyoJIEDtSzhWp9+ZgdB18bb7rcCA==",
+    "server_time": "2026-12-29T04:30:06.696727Z",
+    "signature": "RYk0UK2LzN6Ukq/+VAPuZIn8pNr025n1fIj8CT3wBAFlJYlDPSXUVecpVqvRodewoCWoFK03pyzV3DFIHcbwDg==",
     "version": 1
   }
 }
