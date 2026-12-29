@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import math
+import threading
 import time
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
@@ -91,6 +92,9 @@ class VenueError(RuntimeError):
 class PredictedBroker:
     """Thread-safe, size_cap-aware execution client for api.predicted.gg."""
 
+    _GLOBAL_ORDER_LOCK = threading.Lock()
+    _LAST_ORDER_MONO: float = 0.0
+
     def __init__(
         self,
         base_url: str,
@@ -140,19 +144,23 @@ class PredictedBroker:
             except HTTPError as exc:
                 raw = exc.read().decode("utf-8", errors="replace")
                 reason = ""
+                retry_after = 0.0
                 try:
                     parsed = json.loads(raw)
                     details = parsed.get("details")
                     if isinstance(details, dict):
                         reason = str(details.get("reason") or "")
+                        if details.get("retry_after_seconds") is not None:
+                            retry_after = float(details["retry_after_seconds"])
                     if not reason:
                         reason = str(parsed.get("code") or "")
                 except Exception:
                     pass
                 err = VenueError(exc.code, path, raw, reason=reason)
-                # Retry transient 429/5xx only for idempotent GET or safe retries
-                if exc.code in (429, 500, 502, 503, 504) and attempt + 1 < retries:
-                    self._sleep(1.0 * (attempt + 1))
+                max_attempts = max(retries, 6) if exc.code == 429 else retries
+                if exc.code in (429, 500, 502, 503, 504) and attempt + 1 < max_attempts:
+                    wait_s = min(max(retry_after + 1.0, 2.0 * (attempt + 1)), 25.0) if exc.code == 429 else 1.0 * (attempt + 1)
+                    self._sleep(wait_s)
                     last_err = err
                     continue
                 raise err from exc
@@ -319,7 +327,13 @@ class PredictedBroker:
         return f"{floored:.4f}".rstrip("0").rstrip(".")
 
     def _submit_single_order(self, payload: dict[str, Any]) -> dict[str, Any]:
-        resp = self._request("/v1/orders", method="POST", payload=payload, retries=2)
+        with PredictedBroker._GLOBAL_ORDER_LOCK:
+            now_m = time.monotonic()
+            gap = 1.0 - (now_m - PredictedBroker._LAST_ORDER_MONO)
+            if gap > 0.0 and self._sleep is time.sleep:
+                self._sleep(gap)
+            PredictedBroker._LAST_ORDER_MONO = time.monotonic()
+        resp = self._request("/v1/orders", method="POST", payload=payload, retries=6)
         order = resp.get("order") if isinstance(resp.get("order"), dict) else resp
         if self._on_order_accepted is not None:
             self._on_order_accepted(order)

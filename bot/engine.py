@@ -437,15 +437,18 @@ class TradingEngine:
                 self.log(f"[LOCK] Bracket hard profit barrier hit at {gain_day_ret*100:+.2f}%! Locked in cash. flat_ok={ok}")
                 return "DAY_LOCKED_PROFIT"
 
-            # Auto-top-up across ticks during first 45m if minute-1 volume_cap deferred remaining slices
+            # Auto-top-up across ticks during first 45m if minute-1 volume_cap or rate limit deferred slices
             if self.state.day_status == "ACTIVE" and mins_since_open <= 45.0 and mins_to_close >= 60.0 and sym in positions:
                 q = quotes.get(sym)
                 ref_px = q.price if (q and q.price > 0) else positions[sym].mark_price
                 cur_mv = abs(positions[sym].market_value)
                 desired_notl = acct.equity * target_gross
-                max_add_bp = max(0.0, acct.buying_power * 0.94)
-                add_notl = min(desired_notl - cur_mv, max_add_bp)
-                if ref_px > 0 and cur_mv < desired_notl * 0.93 and add_notl >= acct.equity * 0.08:
+                # On 100%-initial-margin leveraged ETFs, bp=2*cash while usable notional is ~1*cash
+                eff_bp = acct.buying_power * 0.94
+                if acct.cash > 0 and abs(acct.buying_power - 2.0 * acct.cash) <= max(50.0, acct.equity * 0.01) and cur_mv >= acct.equity * 0.40:
+                    eff_bp = min(eff_bp, acct.cash * 0.97)
+                add_notl = min(desired_notl - cur_mv, max(0.0, eff_bp))
+                if ref_px > 0 and cur_mv < desired_notl * 0.93 and add_notl >= acct.equity * 0.06:
                     orders = self.broker.submit_chunked_buy(sym, add_notl, acct.equity, ref_px)
                     if orders:
                         self.state.pyramid_stage = 2
@@ -548,8 +551,9 @@ class TradingEngine:
         gain_day_ret = gain_eq / day_open_eq - 1.0
         peak_ret = self.state.peak_equity / day_open_eq - 1.0
 
-        # PRIORITY 1: Mandatory pre-close flatten (zero overnight risk!)
-        if mins_to_close <= FLATTEN_MINUTES_BEFORE_CLOSE:
+        # PRIORITY 1: Mandatory pre-close flatten (staggered per desk profile to prevent IP rate-limit collisions!)
+        flatten_min = max(FLATTEN_MINUTES_BEFORE_CLOSE, self.desk_profile.flatten_before_close_min)
+        if mins_to_close <= flatten_min:
             if positions:
                 ok = self.broker.flatten_all_positions(price_hints)
                 self.log(

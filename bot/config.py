@@ -21,7 +21,7 @@ COMMIT8_RE = re.compile(r"^[0-9a-f]{8}$")
 TAGGED_ORDER_RE = re.compile(r"^mf1\.[0-9a-f]{8}\.[0-9]+$")
 
 # Hard execution & risk guardrails (enforced by pre-flight assertions at startup)
-MAX_ORDER_EQUITY_FRAC = 0.18       # Strictly <= 0.22 (25% venue size_cap margin)
+MAX_ORDER_EQUITY_FRAC = 0.21       # Strictly <= 0.22 (25% venue size_cap margin; minimizes IP rate-limit slices)
 MAX_GROSS_EQUITY_MULT = 1.92       # Strictly <= 1.95 (2.0x buying power safety buffer)
 USE_INTEGER_QTY_FOR_BUYS = True    # Always send integer share qty (guarantees 2.0x marginability)
 FLATTEN_MINUTES_BEFORE_CLOSE = 6.0 # Start flatten at T-6m -> 100% USD cash by T-5m
@@ -104,6 +104,7 @@ class DeskProfile:
     u_chg_guard: float = 0.0150
     vw_ext_max: float = 0.060
     fresh_high_prox: float = 0.993
+    flatten_before_close_min: float = FLATTEN_MINUTES_BEFORE_CLOSE
     day_schedule: tuple[tuple[str, str], ...] = ()  # ((YYYY-MM-DD, SYMBOL), ...) for session_bracket
 
 
@@ -144,6 +145,7 @@ DESK_PROFILES: dict[str, DeskProfile] = {
         daily_stop=0.18,
         hard_lock=0.28,
         min_open_wait=2.0,
+        flatten_before_close_min=14.0,
         day_schedule=(("2026-12-29", "SOXL"), ("2026-12-30", "SOXL")),
     ),
     "soxl_bs": DeskProfile(
@@ -154,6 +156,7 @@ DESK_PROFILES: dict[str, DeskProfile] = {
         daily_stop=0.18,
         hard_lock=0.28,
         min_open_wait=2.0,
+        flatten_before_close_min=14.0,
         day_schedule=(("2026-12-29", "SOXL"), ("2026-12-30", "SOXS")),
     ),
     "soxl_sb": DeskProfile(
@@ -164,6 +167,7 @@ DESK_PROFILES: dict[str, DeskProfile] = {
         daily_stop=0.18,
         hard_lock=0.28,
         min_open_wait=2.0,
+        flatten_before_close_min=14.0,
         day_schedule=(("2026-12-29", "SOXS"), ("2026-12-30", "SOXL")),
     ),
     "soxl_ss": DeskProfile(
@@ -174,6 +178,7 @@ DESK_PROFILES: dict[str, DeskProfile] = {
         daily_stop=0.18,
         hard_lock=0.28,
         min_open_wait=2.0,
+        flatten_before_close_min=14.0,
         day_schedule=(("2026-12-29", "SOXS"), ("2026-12-30", "SOXS")),
     ),
     "snxx_bb": DeskProfile(
@@ -184,6 +189,7 @@ DESK_PROFILES: dict[str, DeskProfile] = {
         daily_stop=0.22,
         hard_lock=0.32,
         min_open_wait=2.0,
+        flatten_before_close_min=10.0,
         day_schedule=(("2026-12-29", "SNXX"), ("2026-12-30", "SNXX")),
     ),
     "snxx_bs": DeskProfile(
@@ -194,6 +200,7 @@ DESK_PROFILES: dict[str, DeskProfile] = {
         daily_stop=0.22,
         hard_lock=0.32,
         min_open_wait=2.0,
+        flatten_before_close_min=10.0,
         day_schedule=(("2026-12-29", "SNXX"), ("2026-12-30", "SNDQ")),
     ),
     "snxx_sb": DeskProfile(
@@ -204,6 +211,7 @@ DESK_PROFILES: dict[str, DeskProfile] = {
         daily_stop=0.22,
         hard_lock=0.32,
         min_open_wait=2.0,
+        flatten_before_close_min=10.0,
         day_schedule=(("2026-12-29", "SNDQ"), ("2026-12-30", "SNXX")),
     ),
     "snxx_ss": DeskProfile(
@@ -214,6 +222,7 @@ DESK_PROFILES: dict[str, DeskProfile] = {
         daily_stop=0.22,
         hard_lock=0.32,
         min_open_wait=2.0,
+        flatten_before_close_min=10.0,
         day_schedule=(("2026-12-29", "SNDQ"), ("2026-12-30", "SNDQ")),
     ),
 }
