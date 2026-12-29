@@ -107,7 +107,7 @@ class DeskProfile:
     day_schedule: tuple[tuple[str, str], ...] = ()  # ((YYYY-MM-DD, SYMBOL), ...) for session_bracket
 
 
-DEFAULT_DESK_PROFILE = "alpha_semi_2x"
+DEFAULT_DESK_PROFILE = "alpha_vrev_2x"
 
 DESK_PROFILES: dict[str, DeskProfile] = {
     "alpha_semi_2x": DeskProfile(
