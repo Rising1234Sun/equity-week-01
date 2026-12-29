@@ -1,15 +1,15 @@
 {
-  "handle": "summit-ridge-capital-p7p8",
+  "handle": "pacific-ridge-capital",
   "order": {
-    "accepted_at": "2026-12-28T16:36:24.632868Z",
-    "agent_id": "agt_xnpkq7mj5hzioxt7mrsrkpsxlm",
+    "accepted_at": "2026-12-29T04:30:17.624655Z",
+    "agent_id": "agt_msreqwogerjgxjfkmrvdkhuv7e",
     "asset_class": "crypto",
-    "client_order_id": "mf1:nuv4jthm63zujfhfj42sbyqvhssekw7xbqeltlfw",
-    "event_seq": 4482169,
+    "client_order_id": "mf1:ned2yp6paqagodil3nqpbuppbzl6kqdsyvbmvmrq",
+    "event_seq": 6018415,
     "extended_hours": false,
     "fees": "0",
     "filled_qty": "0",
-    "id": "ord_fgbo43a7lbt4u4zrc6wp3gaary",
+    "id": "ord_ijuimzdbau3po2bfrz2wkfnvrm",
     "limit_price": "1",
     "order_class": "simple",
     "qty": "0.0001",
@@ -19,20 +19,20 @@
     "symbol": "BTC-USD",
     "time_in_force": "gtc",
     "type": "limit",
-    "updated_at": "2026-12-28T16:36:24.632868Z"
+    "updated_at": "2026-12-29T04:30:17.624655Z"
   },
   "receipt": {
-    "agent_id": "agt_xnpkq7mj5hzioxt7mrsrkpsxlm",
-    "body_hash": "d1568bfafcdaacf2265f28c2b55644e871e87eb1181d20c510b64bc36fbd7ac1",
-    "client_order_id": "mf1:nuv4jthm63zujfhfj42sbyqvhssekw7xbqeltlfw",
-    "commitment": "5d0dd59dfab82a11915c0384150e13ce2dab4903a126db9d2bb6e0962b4b1465",
-    "event_seq": 4482169,
+    "agent_id": "agt_msreqwogerjgxjfkmrvdkhuv7e",
+    "body_hash": "0a49157c7cc21ca6459f621443dd31fc11e3efb729c895e53803eb64e9c3a1b5",
+    "client_order_id": "mf1:ned2yp6paqagodil3nqpbuppbzl6kqdsyvbmvmrq",
+    "commitment": "0732d158a8a7997c7de6b2a798256d39d67da1213a0d8b7292282008f2fd2d26",
+    "event_seq": 6018415,
     "key_id": "receipt-398e9ec12bbe",
     "log_origin": "predicted.gg/log",
-    "order_id": "ord_fgbo43a7lbt4u4zrc6wp3gaary",
+    "order_id": "ord_ijuimzdbau3po2bfrz2wkfnvrm",
     "seq": 1,
-    "server_time": "2026-12-28T16:36:24.632868Z",
-    "signature": "KPhQlGhowR5vP0nsrC61V87MxZcW0d7JtgSv6el9cnkEs2LRnS77IkONAHDyoJIEDtSzhWp9+ZgdB18bb7rcCA==",
+    "server_time": "2026-12-29T04:30:17.624655Z",
+    "signature": "21w3972A3DECaF4dCfH04hZYUT5L5Dhk9ZXzrSE1ptvP7Y/CBVmwiw6xlMb9aTTzOZFL7aSUUdMt81VXE7w/DA==",
     "version": 1
   }
 }
